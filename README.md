@@ -69,7 +69,7 @@ was built from, so you can confirm which code is running.
 | `esc` | Close the panel; quit when nothing is attached |
 | `ctrl+q` / `ctrl+\` | Quit (also sends no key to the agent) |
 | `ctrl+o` then `c` / `w` / `r` / `x` | New tab / new space / rename tab / close tab; `R` and `X` target the space |
-| `alt+1`…`alt+9`, `alt+0` | Select tab 1…9, or tab 10 |
+| `ctrl+1`…`ctrl+9`, `ctrl+0` | Select tab 1…9, or tab 10 from the strip |
 | `alt+↑` / `alt+↓` | Move through the detected agent list |
 | `pageup` / `pagedown` | Scroll the frozen history; `q` or `esc` resumes the live pane |
 
@@ -78,7 +78,8 @@ Touch and pointer gestures work by zone:
 | Gesture | What it does |
 |---|---|
 | Tap the band's `switch` / `x` block | Open or close the panel |
-| Tap a tab row | Select it, attach, and close the sheet on a phone |
+| Tap a tab in the strip | Select it and attach; the phone sheet stays as it is |
+| Wheel or horizontal drag in the tab strip | Scroll the strip to another tab |
 | Wheel or vertical drag in the terminal | Enter copy mode and scroll the history |
 | Wheel or vertical drag in the panel | Move the highlight |
 | Tap the terminal | Resume the live pane |

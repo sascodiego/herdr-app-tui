@@ -130,18 +130,19 @@
   </div>
 </div>
 
-<h2>Component rules — three panels, two-row items, no rail</h2>
+<h2>Component rules — two panels, a tab strip, two-row items, no rail</h2>
 <div class="grid">
   <div class="col">
     <div class="frame" role="button" tabindex="0" aria-label="Close the sidebar">
       <div class="band">
         <div class="band-left">
-          <div class="ln b">● herdr · 4 tabs</div>
+          <div class="ln b">● herdr · preview</div>
           <div class="ln bd">/src/herdr/herdr-app-tui</div>
           <div class="ln">○ idle 1 · ◐ work 1 · ▲ needs 1</div>
         </div>
         <div class="toggle">x</div>
       </div>
+      <div class="ln sel"><span class="acb">1</span> <span class="b">Review daemon PR</span><span class="m">   2 cargo test --watch  ›</span></div>
       <div class="sidebar">
         <div class="ln"><span class="ac">01</span> <span class="head">AGENTS</span><span class="m">                 (2)</span></div>
         <div class="ln rule">──────────────────────────────────────</div>
@@ -156,24 +157,18 @@
         <div class="ln sel"><span class="ln bd">  feat/daemon · 2 tabs</span></div>
         <div class="ln"><span class="ln">  ○ <span class="b">pi-stuff</span></span></div>
         <div class="ln bd"><span class="ln">    main · 1 tab</span></div>
-        <div class="ln"> </div>
-        <div class="ln"><span class="ac">03</span> <span class="head">TABS</span><span class="m">                   (4)</span></div>
-        <div class="ln rule">──────────────────────────────────────</div>
-        <div class="ln">  <span class="m">1</span> <span class="b">Review daemon PR</span></div>
-        <div class="ln"><span class="ln bd">    <span class="wip">◐</span> working · pi · 2 panes</span></div>
-        <div class="ln">  <span class="m">2</span> <span class="b">cargo test --watch</span></div>
-        <div class="ln bd"><span class="ln">    <span class="ok">○</span> idle · bash</span></div>
         <div class="ln"><span class="ln bd">settled 3  ·  new tab  ·  close</span></div>
       </div>
     </div>
     <div class="note">The desktop rail keeps this geometry at 34 columns with a compact one-row header, on the left.</div>
   </div>
   <div class="col">
-    <div class="note ok">✓ Three fixed panels: 01 AGENTS (pinned), 02 WORKSPACES, 03 TABS, each with a numbered header and a rule.</div>
+    <div class="note ok">✓ Two fixed panels: 01 AGENTS (pinned), 02 WORKSPACES, each with a numbered header and a rule.</div>
+    <div class="note ok">✓ Tabs live in a one-row strip above the content, scrollable horizontally in both layouts.</div>
     <div class="note ok">✓ Every open agent stays listed and actionable, whichever space or tab is active.</div>
     <div class="note ok">✓ Every item owns two contiguous rows: indicator plus name, then contextual detail.</div>
     <div class="note ok">✓ The active item is a wash fill plus a one-cell rust-line edge. No bright rail.</div>
-    <div class="note ok">✓ The active space and the active tab are highlighted in different panels.</div>
+    <div class="note ok">✓ The active space is highlighted in the sidebar; the active tab is highlighted in the strip.</div>
     <div class="note ok">✓ Only core-reported data: branch, state word, app, elapsed, panes.</div>
     <div class="note ok">✓ Overflow clips between whole blocks with dim ↑ N / ↓ N lines.</div>
     <div class="note ok">✓ No bottom status bar: connection is in the band, hints in the emulator key bar.</div>
