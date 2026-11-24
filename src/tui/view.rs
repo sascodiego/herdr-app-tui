@@ -73,6 +73,8 @@ impl ScreenState {
 pub const WIDE_AT: u16 = 60;
 /// The rail's width when the screen is wide.
 pub const RAIL_WIDTH: u16 = 34;
+/// Rows in the horizontal tab strip, shared by both layouts.
+pub const TAB_STRIP_ROWS: u16 = 1;
 /// Rows in the mobile information band.
 pub const BAND_ROWS: u16 = 3;
 /// Width of the fixed toggle block at the right of the band.
@@ -87,6 +89,8 @@ pub struct Zones {
     pub wide: bool,
     /// The three-row information band at the top of a phone-sized screen.
     pub header: Option<Rect>,
+    /// The one-row tab strip above the content, in both layouts.
+    pub tabs: Option<Rect>,
     /// The sheet on a phone, the rail on a desktop.
     pub panel: Option<Rect>,
     /// The one-column rule between the rail and the terminal.
@@ -105,15 +109,22 @@ impl Zones {
 pub fn zones(area: Rect, panel_open: bool) -> Zones {
     if area.width >= WIDE_AT {
         let [rail, rest] = Layout::horizontal([Constraint::Length(RAIL_WIDTH), Constraint::Min(1)]).areas(area);
-        let [rule, terminal] = Layout::horizontal([Constraint::Length(1), Constraint::Min(1)]).areas(rest);
-        Zones { wide: true, header: None, panel: Some(rail), rule: Some(rule), terminal }
+        let [tabs, body] = Layout::vertical([Constraint::Length(TAB_STRIP_ROWS.min(rest.height)), Constraint::Min(0)]).areas(rest);
+        let [rule, terminal] = Layout::horizontal([Constraint::Length(1), Constraint::Min(1)]).areas(body);
+        Zones { wide: true, header: None, tabs: Some(tabs), panel: Some(rail), rule: Some(rule), terminal }
     } else {
         let band = BAND_ROWS.min(area.height);
-        let [header, body] = Layout::vertical([Constraint::Length(band), Constraint::Min(0)]).areas(area);
+        let rest = area.height.saturating_sub(band);
+        let strip = TAB_STRIP_ROWS.min(rest);
+        let [header, tabs, body] = Layout::vertical([
+            Constraint::Length(band),
+            Constraint::Length(strip),
+            Constraint::Min(0),
+        ]).areas(area);
         if panel_open {
-            Zones { wide: false, header: Some(header), panel: Some(body), rule: None, terminal: Rect::new(0, 0, 0, 0) }
+            Zones { wide: false, header: Some(header), tabs: Some(tabs), panel: Some(body), rule: None, terminal: Rect::new(0, 0, 0, 0) }
         } else {
-            Zones { wide: false, header: Some(header), panel: None, rule: None, terminal: body }
+            Zones { wide: false, header: Some(header), tabs: Some(tabs), panel: None, rule: None, terminal: body }
         }
     }
 }
@@ -133,6 +144,9 @@ pub fn render(app: &App, frame: &mut Frame) {
     let z = zones(frame.area(), app.panel);
     if let Some(header) = z.header {
         draw_header(app, header, frame);
+    }
+    if let Some(tabs) = z.tabs {
+        draw_tab_strip(app, tabs, frame);
     }
     if let Some(panel) = z.panel {
         draw_panel(app, panel, frame, z.wide);
@@ -234,7 +248,119 @@ pub fn panel_agent_at(app: &App, area: Rect, x: u16, y: u16, wide: bool) -> Opti
     agents.get((local as usize).saturating_add(offset)).cloned().flatten()
 }
 
-/// The three-row phone band: workspace and tabs, path, agent totals, toggle.
+/// The tabs visible in one strip, with their column ranges. The active tab
+/// is always inside the window; swipe or wheel moves the cursor, not a hidden
+/// scroll state.
+fn tab_cells(app: &App, width: usize) -> Vec<(usize, String, usize, usize)> {
+    let rows = app.rows();
+    if rows.is_empty() || width == 0 {
+        return Vec::new();
+    }
+    let labels: Vec<String> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let digit = tab_digit(index).map(String::from).unwrap_or_else(|| "›".to_string());
+            format!("{digit} {}", fit(&row.name, width.saturating_sub(3)))
+        })
+        .collect();
+    let mut start = 0;
+    while start < labels.len() {
+        let marker = usize::from(start > 0) * 2;
+        let mut used = marker;
+        let mut active_visible = false;
+        for (offset, label) in labels[start..].iter().enumerate() {
+            let at = start + offset;
+            let cell = label.chars().count() + usize::from(at + 1 < labels.len()) * 2;
+            if used + cell > width {
+                break;
+            }
+            if at == app.cursor {
+                active_visible = true;
+                break;
+            }
+            used += cell;
+        }
+        if active_visible || app.cursor < start {
+            break;
+        }
+        start += 1;
+    }
+
+    let mut cells = Vec::new();
+    let mut column = usize::from(start > 0) * 2;
+    for (offset, label) in labels[start..].iter().enumerate() {
+        let at = start + offset;
+        let size = label.chars().count();
+        let advance = size + usize::from(at + 1 < labels.len()) * 2;
+        if column + advance > width {
+            break;
+        }
+        cells.push((at, label.clone(), column, size));
+        column += advance;
+    }
+    cells
+}
+
+/// Draw the one-row tab strip. Both layouts share this renderer.
+fn draw_tab_strip(app: &App, area: Rect, frame: &mut Frame) {
+    frame.buffer_mut().set_style(area, Style::default().bg(theme::ELEVATED));
+    if area.height == 0 {
+        return;
+    }
+    let cells = tab_cells(app, area.width as usize);
+    if cells.is_empty() {
+        return;
+    }
+    let first = cells[0].0;
+    let last = cells[cells.len() - 1].0 + 1;
+    let mut spans = Vec::new();
+    let mut column = 0;
+    if first > 0 {
+        spans.push(Span::styled("‹ ".to_string(), Style::default().fg(theme::DIM)));
+        column += 2;
+    }
+    for (index, label, start, size) in &cells {
+        while column < *start {
+            spans.push(Span::raw(" ".to_string()));
+            column += 1;
+        }
+        let active = *index == app.cursor;
+        let style = if active {
+            Style::default().fg(theme::TEXT).bg(theme::WASH).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::MUTED)
+        };
+        spans.push(Span::styled(label.clone(), style));
+        column += *size;
+        if *index + 1 < app.rows().len() {
+            spans.push(Span::raw("  ".to_string()));
+            column += 2;
+        }
+    }
+    if last < app.rows().len() {
+        spans.push(Span::styled(" ›".to_string(), Style::default().fg(theme::DIM)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    if let Some((_, _, start, _)) = cells.iter().find(|(index, _, _, _)| *index == app.cursor) {
+        let x = area.x + (*start as u16).min(area.width.saturating_sub(1));
+        frame.buffer_mut()[(x, area.y)].set_bg(theme::RUST_LINE);
+    }
+}
+
+/// Which tab is drawn at this strip coordinate.
+pub fn tab_at(app: &App, area: Rect, x: u16, y: u16, _wide: bool) -> Option<usize> {
+    if y != area.y || x < area.x || x >= area.x.saturating_add(area.width) {
+        return None;
+    }
+    let column = (x - area.x) as usize;
+    tab_cells(app, area.width as usize)
+        .into_iter()
+        .find(|(_, _, start, size)| column >= *start && column < start.saturating_add(*size))
+        .map(|(index, _, _, _)| index)
+}
+
+/// The three-row phone band: workspace, path, agent totals, toggle.
 fn draw_header(app: &App, area: Rect, frame: &mut Frame) {
     frame.buffer_mut().set_style(area, Style::default().bg(theme::ELEVATED));
     let left_width = area.width.saturating_sub(TOGGLE_COLS);
@@ -252,10 +378,8 @@ fn draw_header(app: &App, area: Rect, frame: &mut Frame) {
             Span::styled(mark.to_string(), Style::default().fg(color)),
             Span::styled(
                 format!(
-                    " {} · {} {} · {}",
+                    " {} · {}",
                     app.workspace(),
-                    app.rows().len(),
-                    tab_word(app.rows().len()),
                     app.pane_state()
                 ),
                 Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD),
@@ -293,10 +417,6 @@ fn draw_header(app: &App, area: Rect, frame: &mut Frame) {
 }
 
 /// The band reads `1 tab`, not `1 tabs`.
-fn tab_word(count: usize) -> &'static str {
-    if count == 1 { "tab" } else { "tabs" }
-}
-
 /// Truncate chrome text with `…` instead of wrapping it.
 fn fit(text: &str, width: usize) -> String {
     let length = text.chars().count();
@@ -713,19 +833,6 @@ fn panel_blocks(app: &App, width: u16, wide: bool) -> Vec<PanelBlock> {
         ));
     }
 
-    blocks.push(section_block("03", "TABS", app.rows().len(), width));
-    for (index, row) in app.rows().iter().enumerate() {
-        let selected = index == app.cursor;
-        spaced_item(&mut blocks, PanelBlock::item(
-            row_line(row, width, index, selected),
-            row_detail(app, row, width),
-            Some(index),
-            None,
-            None,
-            selected,
-        ));
-    }
-
     if let Some(terminal) = app.selected()
         && !terminal.preview.is_empty()
     {
@@ -838,56 +945,13 @@ fn space_line(name: &str, width: u16, active: bool) -> Line<'static> {
     ])
 }
 
-/// Alt+N selects a tab by its visible position; the tenth is Alt+0.
+/// Ctrl+N selects a tab by its visible position; the tenth is Ctrl+0.
 fn tab_digit(index: usize) -> Option<char> {
     match index {
         0..=8 => char::from_digit((index + 1) as u32, 10),
         9 => Some('0'),
         _ => None,
     }
-}
-
-/// The first row of a tab block: its shortcut digit, the state glyph and the
-/// name. Only the active tab's name is bold; the digit carries the accent.
-fn row_line(row: &super::app::Row, width: u16, index: usize, active: bool) -> Line<'static> {
-    let mut spans = match tab_digit(index) {
-        Some(digit) => {
-            let color = if active { theme::ACCENT_BRIGHT } else { theme::MUTED };
-            vec![Span::styled(digit.to_string(), Style::default().fg(color)), Span::raw(" ")]
-        }
-        None => vec![Span::raw(" ")],
-    };
-    spans.push(Span::styled(row.state.glyph().to_string(), Style::default().fg(row.state.color())));
-    spans.push(Span::raw(" "));
-    let used = spans.iter().map(|span| span.content.chars().count()).sum::<usize>();
-    let mut style = Style::default().fg(theme::TEXT);
-    if active {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-    spans.push(Span::styled(fit(&row.name, width as usize - used.min(width as usize)), style));
-    Line::from(spans)
-}
-
-/// The pane count of a document tab, when the workspace is available.
-fn pane_count(app: &App, row: &super::app::Row) -> Option<usize> {
-    let space = app.model.active_space()?;
-    let tab = space.tabs.iter().find(|tab| tab.id == row.id)?;
-    Some(tab.root.panes().len())
-}
-
-/// The second row of a tab block: `state · app · N panes`, with only the
-/// fields core reported. The state word keeps its glyph's colour.
-fn row_detail(app: &App, row: &super::app::Row, width: u16) -> Line<'static> {
-    let terminal = row.address.as_ref().and_then(|addr| app.terminals.iter().find(|t| t.address == *addr));
-    let app_name = terminal.and_then(|t| t.app.as_deref()).filter(|name| !name.is_empty());
-    let mut parts = vec![row.state.word().to_string()];
-    if let Some(name) = app_name {
-        parts.push(name.to_string());
-    }
-    if let Some(panes) = pane_count(app, row) {
-        parts.push(format!("{panes} {}", if panes == 1 { "pane" } else { "panes" }));
-    }
-    state_detail_line(row.state, &parts, 0, width)
 }
 
 /// A space's core-reported branch, looked up through its first terminal, else
@@ -1121,23 +1185,31 @@ mod tests {
         assert!(Zones::contains(phone.header, 10, 0));
         assert!(Zones::contains(phone.header, 10, 2));
         assert!(!Zones::contains(phone.header, 10, 3));
-        assert!(Zones::contains(Some(phone.terminal), 10, 3));
+        let strip = phone.tabs.expect("the phone strip");
+        assert!(Zones::contains(Some(strip), 10, 3));
+        assert_eq!(strip.y, BAND_ROWS);
+        assert!(!Zones::contains(Some(phone.terminal), 10, 3));
+        assert!(Zones::contains(Some(phone.terminal), 10, 4));
         assert!(!Zones::contains(phone.panel, 10, 5));
 
         let wide = zones(Rect::new(0, 0, 100, 24), false);
         assert!(wide.wide);
         assert!(wide.header.is_none());
+        let wide_strip = wide.tabs.expect("the desktop strip");
+        assert_eq!(wide_strip.y, 0);
+        assert_eq!(wide_strip.x, RAIL_WIDTH);
+        assert!(Zones::contains(Some(wide_strip), RAIL_WIDTH + 2, 0));
         assert!(Zones::contains(wide.panel, 2, 4));
         assert_eq!(wide.terminal.x, RAIL_WIDTH + 1);
     }
 
     #[test]
-    fn a_tap_on_a_tab_row_resolves_to_its_index() {
+    fn a_tap_on_an_agent_row_resolves_to_its_tab_index() {
         let app = app(true);
         let panel = zones(Rect::new(0, 0, 40, 22), true).panel.expect("the phone sheet");
         let inner = panel_inner(panel);
         let (_, rows, _) = panel_content(&app, inner.width, false);
-        let line = rows.iter().position(|row| *row == Some(0)).expect("first tab row");
+        let line = rows.iter().position(|row| *row == Some(0)).expect("first agent row");
         let x = inner.x + 2;
         let y = inner.y + line as u16;
         assert_eq!(panel_row_at(&app, panel, x, y, false), Some(0));
@@ -1163,7 +1235,7 @@ mod tests {
         });
         let mut terminal = Terminal::new(TestBackend::new(40, 22)).expect("test terminal");
         terminal.draw(|frame| render(&app, frame)).expect("draw");
-        let cell = terminal.backend().buffer()[(0, BAND_ROWS)].clone();
+        let cell = terminal.backend().buffer()[(0, BAND_ROWS + TAB_STRIP_ROWS)].clone();
         assert_eq!(cell.symbol(), "X");
         assert_eq!(cell.fg, ratatui::style::Color::Red);
         assert_eq!(cell.bg, ratatui::style::Color::Blue);
@@ -1195,7 +1267,8 @@ mod tests {
     fn opening_the_panel_on_a_narrow_screen_covers_it_with_sections() {
         let rows = screen(&app(true), 40, 22);
         assert!(rows[1].trim_end().ends_with('x'), "the toggle turns into x: {:?}", rows[1]);
-        assert!(rows.iter().any(|row| row.trim_start().starts_with("1 ▲ pi 2")), "the tabs are reachable: {rows:?}");
+        assert!(rows[BAND_ROWS as usize].contains("1 pi 2"), "tabs are in the strip: {rows:?}");
+        assert!(!rows.iter().any(|row| row.trim_start().starts_with("03 TABS ")), "no tabs panel: {rows:?}");
         assert!(rows.iter().any(|row| row.trim_start().starts_with("01 AGENTS ")), "{rows:?}");
         assert!(rows.iter().any(|row| row.contains("needs you")), "{rows:?}");
         assert!(rows.iter().any(|row| row.contains("new space")), "actions at the foot: {rows:?}");
@@ -1238,17 +1311,18 @@ mod tests {
         let mut app = app(false);
         app.path = "~/src/herdr/herdr-app-tui".to_string();
         let rows = screen(&app, 40, 20);
-        assert!(rows[0].contains("pi 2") && rows[0].contains("tabs"), "{:?}", &rows[..3]);
+        assert!(rows[0].contains("pi 2") && !rows[0].contains("tabs"), "{:?}", &rows[..3]);
         assert!(rows[1].contains("~/src/herdr/herdr-app-tui"), "{:?}", &rows[..3]);
         assert!(rows[2].contains("○ idle") && rows[2].contains("▲ needs"), "{:?}", &rows[..3]);
         let toggle_x = (40 - TOGGLE_COLS) as usize;
         assert!(rows[1][toggle_x..].contains("switch"), "{:?}", rows[1]);
         let z = zones(Rect::new(0, 0, 40, 20), false);
         assert_eq!(z.header.expect("a phone band").height, BAND_ROWS);
+        assert_eq!(z.tabs.expect("a phone strip").y, BAND_ROWS);
     }
 
     #[test]
-    fn a_phone_tab_target_spans_two_cells_inside_the_gutter() {
+    fn a_phone_agent_target_spans_two_cells_inside_the_gutter() {
         let app = app(true);
         let z = zones(Rect::new(0, 0, 40, 20), true);
         let panel = z.panel.expect("the phone sheet");
@@ -1259,7 +1333,7 @@ mod tests {
             panel.height.saturating_sub(2 * GUTTER),
         );
         let (_, lines, _) = panel_content(&app, inner.width, false);
-        let first = lines.iter().position(|line| *line == Some(0)).expect("the first tab");
+        let first = lines.iter().position(|line| *line == Some(0)).expect("the first agent");
         assert_eq!(lines[first], lines[first + 1], "both cells belong to one target");
         let y = inner.y + first as u16;
         assert_eq!(panel_row_at(&app, panel, inner.x + 2, y, false), Some(0));
@@ -1334,63 +1408,66 @@ mod tests {
         let rows = screen(&shell_only, 40, 20);
         let header = rows.iter().find(|row| row.trim_start().starts_with("01 AGENTS ")).expect("the agents panel is always shown");
         assert!(header.trim_end().ends_with('0'), "a shell is not an agent: {header:?}");
-        let tabs = rows.iter().position(|row| row.trim_start().starts_with("03 TABS ")).expect("the tabs header");
-        let header_at = rows.iter().position(|row| row.trim_start().starts_with("01 AGENTS ")).expect("the agents header");
-        assert!(!rows[header_at + 1..tabs].iter().any(|row| row.contains("bash")), "no agent row: {rows:?}");
+        assert!(!section.iter().any(|row| row.contains("bash")), "no agent row: {rows:?}");
     }
 
     #[test]
-    fn tabs_live_in_their_own_panel_not_nested_under_a_space() {
+    fn tabs_live_in_a_strip_above_the_sheet() {
         let app = spaces_app();
-        let panel = zones(Rect::new(0, 0, 40, 24), true).panel.expect("the phone sheet");
+        let z = zones(Rect::new(0, 0, 40, 24), true);
+        let panel = z.panel.expect("the phone sheet");
         let inner = panel_inner(panel);
         let (lines, rows, spaces) = panel_content(&app, inner.width, false);
         let texts = lines.iter().map(rendered).collect::<Vec<_>>();
 
-        let spaces_label = texts.iter().position(|line| line.trim_start().starts_with("02 WORKSPACES ")).expect("the workspaces panel");
-        let tabs_label = texts.iter().position(|line| line.trim_start().starts_with("03 TABS ")).expect("the tabs panel");
         let agents_label = texts.iter().position(|line| line.trim_start().starts_with("01 AGENTS ")).expect("the agents panel");
+        let spaces_label = texts.iter().position(|line| line.trim_start().starts_with("02 WORKSPACES ")).expect("the workspaces panel");
         let alpha = texts.iter().position(|line| line.contains("alpha")).expect("the active space");
-        let one = texts.iter().position(|line| line.contains("one")).expect("its tab");
         let beta = texts.iter().position(|line| line.contains("beta")).expect("the inactive space");
         assert!(agents_label < spaces_label, "agents lead: {texts:?}");
-        assert!(spaces_label < alpha && alpha < beta && beta < tabs_label, "both spaces precede the tabs panel: {texts:?}");
-        assert!(tabs_label < one, "the active tab is in its own panel: {texts:?}");
-        assert!(!texts.iter().any(|line| line.contains("two") || line.contains("three")), "the other space's tabs stay out: {texts:?}");
+        assert!(spaces_label < alpha && alpha < beta, "spaces stay in their panel: {texts:?}");
+        assert!(!texts.iter().any(|line| line.contains("one") || line.contains("two") || line.contains("three")), "tabs are not sheet rows: {texts:?}");
 
-        assert_eq!(rows[one], Some(0), "the tab's first row maps to its index");
-        assert_eq!(rows[one + 1], Some(0), "the tab's second row maps to its index");
-        assert_eq!(spaces[alpha], Some("s1".to_string()));
-        assert_eq!(spaces[alpha + 1], Some("s1".to_string()));
-        assert_eq!(rows[beta], None, "a space block is not a tab");
-
-        let flat = flatten(&panel_blocks(&app, inner.width, false));
-        assert!(matches!(flat.bands[one], Band::Item { selected: true }), "the active tab is its own block");
-        assert_eq!(flat.bands[one], flat.bands[one + 1], "one band across both rows");
+        let strip = z.tabs.expect("the tab strip");
+        assert!(strip.y + strip.height <= panel.y, "the strip is above the sheet");
+        let row = &screen(&app, 40, 24)[BAND_ROWS as usize];
+        assert!(row.contains("1 one"), "the active space's tab is in the strip: {row:?}");
+        assert!(!row.contains("two") && !row.contains("three"), "the other space's tabs stay out: {row:?}");
+        let cell = tab_cells(&app, strip.width as usize)
+            .into_iter()
+            .find(|(_, label, _, _)| label.contains("one"))
+            .expect("a tab cell");
+        assert_eq!(tab_at(&app, strip, strip.x + cell.2 as u16, strip.y, false), Some(0));
 
         let view = panel_view(&app, inner.width, false, inner.height);
+        assert!(matches!(view.bands[alpha], Band::Item { selected: true }), "the active space is its own block");
+        assert_eq!(rows[alpha], None, "a space is not a tab target");
+        assert_eq!(spaces[alpha], Some("s1".to_string()));
+
         let target = view.spaces.iter().position(|space| space.as_deref() == Some("s2")).expect("the beta row");
         let y = inner.y + (target - view.offset) as u16;
         assert_eq!(panel_space_at(&app, panel, inner.x + 2, y, false), Some("s2".to_string()));
     }
 
     #[test]
-    fn selecting_a_space_switches_the_tabs_panel() {
+    fn selecting_a_space_switches_the_strip() {
         let mut app = spaces_app();
         app.model.active = Some("s2".to_string());
         app.rebuild_rows();
-        let panel = zones(Rect::new(0, 0, 40, 24), true).panel.expect("the phone sheet");
+        let z = zones(Rect::new(0, 0, 40, 24), true);
+        let row = &screen(&app, 40, 24)[BAND_ROWS as usize];
+        assert!(!row.contains("one"), "alpha's tab left the strip: {row:?}");
+        assert!(row.contains("1 two") && row.contains("2 three"), "beta's tabs fill the strip: {row:?}");
+        let strip = z.tabs.expect("the strip");
+        let cells: Vec<_> = tab_cells(&app, strip.width as usize).into_iter().collect();
+        assert_eq!(cells.len(), 2);
+        assert_eq!(tab_at(&app, strip, strip.x + cells[0].2 as u16, strip.y, false), Some(0));
+        assert_eq!(tab_at(&app, strip, strip.x + cells[1].2 as u16, strip.y, false), Some(1));
+        let panel = z.panel.expect("the sheet");
         let inner = panel_inner(panel);
-        let (lines, rows, _) = panel_content(&app, inner.width, false);
+        let (lines, _, _) = panel_content(&app, inner.width, false);
         let texts = lines.iter().map(rendered).collect::<Vec<_>>();
-        assert!(!texts.iter().any(|line| line.contains("one")), "alpha's tab left the panel: {texts:?}");
-        let beta = texts.iter().position(|line| line.contains("beta")).expect("the selected space");
-        let tabs_label = texts.iter().position(|line| line.trim_start().starts_with("03 TABS ")).expect("the tabs panel");
-        let two = texts.iter().position(|line| line.contains("two")).expect("its first tab");
-        let three = texts.iter().position(|line| line.contains("three")).expect("its second tab");
-        assert!(beta < tabs_label && tabs_label < two && two < three, "beta's tabs fill the tabs panel: {texts:?}");
-        assert_eq!(rows[two], Some(0), "first tab maps to row 0");
-        assert_eq!(rows[three], Some(1), "second tab maps to row 1");
+        assert!(texts.iter().any(|line| line.contains("beta")), "the selected space remains in the sheet");
     }
 
     #[test]
@@ -1398,7 +1475,7 @@ mod tests {
         let app = spaces_app();
         let (lines, _, _) = panel_content(&app, 38, false);
         let texts = lines.iter().map(rendered).collect::<Vec<_>>();
-        for label in ["02 WORKSPACES ", "03 TABS ", "01 AGENTS "] {
+        for label in ["02 WORKSPACES ", "01 AGENTS "] {
             let at = texts
                 .iter()
                 .position(|line| line.trim_start().starts_with(label))
@@ -1429,11 +1506,13 @@ mod tests {
     }
 
     #[test]
-    fn one_tab_is_singular_in_the_band() {
+    fn the_band_does_not_repeat_the_tab_count() {
         let mut app = app(false);
         app.cursor = 0;
         let rows = screen(&app, 40, 20);
-        assert!(rows[0].contains("3 tabs") || rows[0].contains("1 tab ·"), "{:?}", rows[0]);
+        assert!(!rows[0].contains("tabs"), "three tabs live in the strip: {:?}", rows[0]);
+        assert!(rows[BAND_ROWS as usize].contains("1 pi"), "the strip lists them: {:?}", rows[BAND_ROWS as usize]);
+
         let mut single = App::new("default", "local");
         single.set_terminals(&json!({
             "terminals": [{ "address": "t1", "name": "solo", "status": { "state": "idle" } }],
@@ -1441,8 +1520,10 @@ mod tests {
             "machines": [],
         }));
         let rows = screen(&single, 40, 20);
-        assert!(rows[0].contains("1 tab ·"), "{:?}", rows[0]);
-        assert!(!rows[0].contains("1 tabs"), "{:?}", rows[0]);
+        assert!(!rows[0].contains("1 tab"), "{:?}", rows[0]);
+        let strip = rows[BAND_ROWS as usize].clone();
+        assert!(strip.contains("1 solo"), "one tab keeps its digit: {strip:?}");
+        assert!(!strip.contains('›'), "no overflow marker for one tab: {strip:?}");
     }
 
     #[test]
@@ -1619,7 +1700,7 @@ mod tests {
     /// T9: the active marker is a one-cell rust edge plus a warm wash across
     /// the rest of both rows, and never an accent rail.
     #[test]
-    fn the_selected_item_has_a_rust_edge_and_a_wash_fill() {
+    fn the_selected_agent_has_a_rust_edge_and_a_wash_fill() {
         let mut app = app(true);
         app.cursor = 0;
         let z = zones(Rect::new(0, 0, 40, 22), true);
@@ -1632,9 +1713,9 @@ mod tests {
             .enumerate()
             .filter_map(|(line, band)| matches!(band, Band::Item { selected: true }).then_some(line))
             .collect();
-        assert_eq!(selected.len(), 4, "the selected agent and tab each own two rows: {selected:?}");
+        assert_eq!(selected.len(), 2, "the selected agent owns two sheet rows: {selected:?}");
         for line in selected {
-            assert_eq!(view.rows[line], Some(0), "the selected item is the current tab");
+            assert!(view.agents[line].is_some(), "the selected item is an agent");
             let y = (inner.y + line as u16) as usize;
             assert_eq!(bg[y][inner.x as usize], theme::RUST_LINE, "edge at the panel's left inset");
             for x in inner.x + 1..inner.x + inner.width {
@@ -1659,15 +1740,17 @@ mod tests {
         app.set_terminals(&json!({ "terminals": terminals, "hidden_finished": 0, "machines": [] }));
         app.toggle_panel();
         app.cursor = 5;
-        let rows = screen(&app, 40, 10);
-        let joined = rows.join("\n");
+        let rows = screen(&app, 40, 12);
+        let strip = &rows[BAND_ROWS as usize];
+        assert!(strip.contains('‹') && strip.contains('›'), "the strip marks clipped tabs: {strip:?}");
+        let joined = rows[BAND_ROWS as usize + TAB_STRIP_ROWS as usize..].join("\n");
         assert!(joined.contains("↑"), "should show ↑ indicator: {joined}");
         assert!(joined.contains("↓"), "should show ↓ indicator: {joined}");
     }
 
     /// T4: both rows of a tab map to the same target for hit-testing.
     #[test]
-    fn both_rows_of_a_tab_map_to_the_same_target() {
+    fn both_rows_of_an_agent_map_to_the_same_tab_target() {
         let mut app = App::new("default", "local");
         app.set_terminals(&json!({
             "terminals": [
@@ -1680,7 +1763,7 @@ mod tests {
         let panel = zones(Rect::new(0, 0, 40, 22), true).panel.expect("the phone sheet");
         let inner = panel_inner(panel);
         let (_, rows, _) = panel_content(&app, inner.width, false);
-        let first = rows.iter().position(|row| *row == Some(0)).expect("tab 0");
+        let first = rows.iter().position(|row| *row == Some(0)).expect("the first agent");
         assert_eq!(rows[first + 1], Some(0), "both rows of a block hit the same tab");
     }
 
@@ -1753,7 +1836,7 @@ mod tests {
     }
 
     #[test]
-    fn detail_rows_show_state_app_and_panes() {
+    fn agent_details_show_state_app_and_panes() {
         let mut app = App::new("default", "local");
         app.set_workspace(&json!({
             "version": 7,
@@ -1774,12 +1857,6 @@ mod tests {
         }));
         app.toggle_panel();
         let rows = screen(&app, 40, 24);
-        let tabs = rows.iter().position(|row| row.trim_start().starts_with("03 TABS ")).expect("the tabs panel");
-        let tab = rows[tabs + 1..].iter().position(|row| row.contains("◐ claude")).expect("tab name row") + tabs + 1;
-        let detail = &rows[tab + 1];
-        assert!(detail.contains("working"), "{detail:?}");
-        assert!(detail.contains("pi"), "{detail:?}");
-        assert!(detail.contains("2 panes"), "pane count from the layout: {detail:?}");
         let agents = rows.iter().position(|row| row.trim_start().starts_with("01 AGENTS ")).expect("agents section");
         let agent = rows[agents + 1..].iter().position(|row| row.contains("◐ claude")).expect("agent row") + agents + 1;
         assert!(rows[agent + 1].contains("working · pi"), "agent detail: {:?}", rows[agent + 1]);
@@ -1807,13 +1884,9 @@ mod tests {
         let alpha = texts.iter().position(|line| line.contains("alpha")).expect("the active space");
         let beta = texts.iter().position(|line| line.contains("beta")).expect("the next space");
         let spaces = texts.iter().position(|line| line.trim_start().starts_with("02 WORKSPACES ")).expect("the workspaces panel");
-        let tabs = texts.iter().position(|line| line.trim_start().starts_with("03 TABS ")).expect("the tabs panel");
-        let one = texts.iter().position(|line| line.contains("one")).expect("its tab");
         let agent = texts.iter().position(|line| line.contains("◐ pi")).expect("the agent");
         assert_eq!(beta, alpha + 3, "one blank row between two spaces: {texts:?}");
         assert_eq!(spaces, agent + 3, "a gap precedes the workspaces panel: {texts:?}");
-        assert_eq!(tabs, beta + 3, "a gap precedes the next panel header: {texts:?}");
-        assert_eq!(one, tabs + 1, "the first tab follows its header: {texts:?}");
         let gap = alpha + 2;
         assert!(texts[gap].trim().is_empty(), "the separator is blank: {:?}", texts[gap]);
         assert_eq!(flat.rows[gap], None, "no hit target on a blank row");
@@ -1821,7 +1894,6 @@ mod tests {
         assert_eq!(flat.bands[gap], Band::None, "no band on a blank row");
         // The two rows of an item stay contiguous.
         assert!(texts[alpha + 1].contains('/'), "the space detail follows its name");
-        assert!(!texts[one + 1].trim().is_empty(), "the tab detail follows its name: {texts:?}");
 
         let z = zones(Rect::new(0, 0, 40, 24), true);
         let panel = z.panel.expect("the sheet");
@@ -1900,13 +1972,15 @@ mod tests {
     }
 
     #[test]
-    fn agents_come_before_spaces_and_tabs() {
+    fn agents_come_before_spaces_and_tabs_leave_the_panel() {
         let app = many_spaces_app();
         let flat = flatten(&panel_blocks(&app, 30, false));
         let texts = flat.lines.iter().map(rendered).collect::<Vec<_>>();
         let at = |label: &str| texts.iter().position(|line| line.trim_start().starts_with(label)).expect("a section header");
         assert!(at("01 AGENTS ") < at("02 WORKSPACES "), "agents lead: {texts:?}");
-        assert!(at("02 WORKSPACES ") < at("03 TABS "), "tabs close the panel: {texts:?}");
+        assert!(!texts.iter().any(|line| line.trim_start().starts_with("03 TABS ")), "no tabs panel: {texts:?}");
+        let strip = screen(&app, 40, 20)[BAND_ROWS as usize].clone();
+        assert!(strip.contains("1 alpha-tab"), "tabs are in the strip: {strip:?}");
     }
 
     #[test]
@@ -1968,7 +2042,7 @@ mod tests {
         let app = spaces_app();
         let flat = flatten(&panel_blocks(&app, 38, false));
         let texts = flat.lines.iter().map(rendered).collect::<Vec<_>>();
-        let headers: Vec<usize> = ["02 WORKSPACES ", "03 TABS ", "01 AGENTS "]
+        let headers: Vec<usize> = ["02 WORKSPACES ", "01 AGENTS "]
             .iter()
             .map(|label| texts.iter().position(|line| line.trim_start().starts_with(label)).expect("a section header"))
             .collect();
@@ -1980,8 +2054,8 @@ mod tests {
             assert_eq!(flat.bands[gap], Band::None, "no band on the gap");
         }
         let beta = texts.iter().position(|line| line.contains("beta")).expect("the last space");
-        let tabs = texts.iter().position(|line| line.trim_start().starts_with("03 TABS ")).expect("the tabs header");
-        assert_eq!(tabs, beta + 3, "detail, gap, then the next section: {texts:?}");
+        assert!(texts[beta + 1].contains('/'), "the space detail follows its name: {texts:?}");
+        assert!(texts[beta + 2].trim().is_empty(), "a gap follows the last space: {texts:?}");
     }
 
     #[test]
@@ -1999,7 +2073,8 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).expect("test terminal");
         terminal.draw(|frame| render(&app(true), frame)).expect("draw");
         let buffer = terminal.backend().buffer();
-        for y in 0..24 {
+        // Row 0 belongs to the strip, which starts at the rail's right edge.
+        for y in TAB_STRIP_ROWS..24 {
             assert_eq!(buffer[(RAIL_WIDTH, y)].fg, theme::LINE, "rail rule on row {y}");
         }
 
@@ -2036,13 +2111,14 @@ mod tests {
                 .style
         };
         let bold = |name: &str| name_style(name).add_modifier.contains(Modifier::BOLD);
-        for name in ["alpha", "beta", "one", "pi"] {
+        for name in ["alpha", "beta", "pi"] {
             assert_eq!(name_style(name).fg, Some(theme::TEXT), "{name} is TEXT");
         }
         assert!(bold("alpha"), "the active space is bold");
         assert!(!bold("beta"), "the inactive space is not bold");
-        assert!(bold("one"), "the selected tab is bold");
         assert!(!bold("pi"), "an agent is not the active item");
+        let strip = screen(&app, 40, 20)[BAND_ROWS as usize].clone();
+        assert!(strip.contains("1 one"), "the tab's name moved to the strip: {strip:?}");
 
         let detail_fg = |name: &str| {
             let at = texts.iter().position(|line| line.contains(name)).expect(name);
@@ -2072,8 +2148,8 @@ mod tests {
         };
         badge("alpha", "▸");
         badge("beta", "○");
-        badge("one", "·");
         badge("pi", "◐");
+        assert!(screen(&app, 40, 20)[BAND_ROWS as usize].contains("1 one"), "tabs keep their digit in the strip");
         for line in &texts {
             assert!(!line.contains("1 tab  ") && !line.ends_with(" idle"), "no state word on row one: {line:?}");
         }
@@ -2204,7 +2280,7 @@ mod tests {
     // ---- T9: three panels, no accent rail ----
 
     #[test]
-    fn three_numbered_panels_carry_counts_on_the_rule_row() {
+    fn two_numbered_panels_carry_counts_on_the_rule_row() {
         let app = spaces_app();
         let (lines, _, _) = panel_content(&app, 38, false);
         let texts = lines.iter().map(rendered).collect::<Vec<_>>();
@@ -2217,12 +2293,10 @@ mod tests {
         };
         let agents = header("01", "AGENTS");
         let workspaces = header("02", "WORKSPACES");
-        let tabs = header("03", "TABS");
-        assert!(agents < workspaces && workspaces < tabs, "panel order: {texts:?}");
+        assert!(agents < workspaces, "panel order: {texts:?}");
         for (at, number, title, count) in [
             (agents, "01", "AGENTS", "1"),
             (workspaces, "02", "WORKSPACES", "2"),
-            (tabs, "03", "TABS", "1"),
         ] {
             let line = &lines[at];
             assert_eq!(rendered(line).chars().count(), 38, "the header fills the row");
@@ -2244,57 +2318,11 @@ mod tests {
             assert_eq!(rule.style.fg, Some(theme::LINE), "the rule is LINE");
             assert_eq!(line.spans.last().expect("the count").content.as_ref(), count);
         }
+        assert!(!texts.iter().any(|line| line.starts_with("03 ")), "tabs left the panel: {texts:?}");
     }
 
     #[test]
-    fn tab_rows_show_the_shortcut_digit_and_keep_the_state_glyph() {
-        let active_app = spaces_app();
-        let (lines, _, _) = panel_content(&active_app, 38, false);
-        let texts = lines.iter().map(rendered).collect::<Vec<_>>();
-        let at = texts.iter().position(|line| line.contains("one")).expect("the active tab");
-        assert!(texts[at].starts_with("1 "), "first tab takes Alt+1: {:?}", texts[at]);
-        assert!(texts[at].contains('·'), "the state glyph is kept: {:?}", texts[at]);
-        let digit = lines[at]
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref() == "1")
-            .expect("the active digit");
-        assert_eq!(digit.style.fg, Some(ratatui::style::Color::Rgb(0xff, 0x6a, 0x1f)), "active digit is bright rust");
-
-        let plain = app(true);
-        let (lines, _, _) = panel_content(&plain, 38, false);
-        let texts = lines.iter().map(rendered).collect::<Vec<_>>();
-        let tabs = texts.iter().position(|line| line.trim_start().starts_with("03 TABS ")).expect("the tabs panel");
-        let at = texts[tabs + 1..].iter().position(|line| line.contains("pi 3")).expect("an inactive tab") + tabs + 1;
-        assert!(texts[at].starts_with("2 "), "second tab takes Alt+2: {:?}", texts[at]);
-        let digit = lines[at]
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref() == "2")
-            .expect("the inactive digit");
-        assert_eq!(digit.style.fg, Some(theme::MUTED), "inactive digit is muted");
-
-        let terminals: Vec<serde_json::Value> = (1..=10)
-            .map(|index| {
-                json!({
-                    "address": format!("t{index}"),
-                    "name": format!("tab-{index:02}"),
-                    "status": { "state": "idle" },
-                })
-            })
-            .collect();
-        let mut ten = App::new("default", "local");
-        ten.set_terminals(&json!({ "terminals": terminals, "hidden_finished": 0, "machines": [] }));
-        ten.toggle_panel();
-        let (lines, _, _) = panel_content(&ten, 38, false);
-        let texts = lines.iter().map(rendered).collect::<Vec<_>>();
-        let tabs = texts.iter().position(|line| line.trim_start().starts_with("03 TABS ")).expect("the tabs panel");
-        let at = texts[tabs + 1..].iter().position(|line| line.contains("tab-10")).expect("the tenth tab") + tabs + 1;
-        assert!(texts[at].starts_with("0 "), "the tenth tab takes Alt+0: {:?}", texts[at]);
-    }
-
-    #[test]
-    fn tab_detail_is_state_app_and_pane_count_only() {
+    fn the_strip_shows_a_tab_label_without_a_detail_row() {
         let mut app = App::new("default", "local");
         app.set_workspace(&json!({
             "version": 7,
@@ -2314,17 +2342,11 @@ mod tests {
             "machines": [],
         }));
         app.toggle_panel();
-        let (lines, _, _) = panel_content(&app, 38, false);
-        let texts = lines.iter().map(rendered).collect::<Vec<_>>();
-        let tabs = texts.iter().position(|line| line.trim_start().starts_with("03 TABS ")).expect("the tabs panel");
-        let at = texts[tabs + 1..].iter().position(|line| line.contains("claude")).expect("the tab") + tabs + 1;
-        assert_eq!(rendered(&lines[at + 1]).trim_start(), "working · pi · 2 panes");
-        let word = lines[at + 1]
-            .spans
-            .iter()
-            .find(|span| span.content.as_ref() == "working")
-            .expect("the state word");
-        assert_eq!(word.style.fg, Some(State::Working.color()), "the word keeps its state colour");
+        let rows = screen(&app, 40, 24);
+        let strip = rows[BAND_ROWS as usize].clone();
+        assert_eq!(strip.trim_end(), "1 claude", "one label, no pane detail: {strip:?}");
+        assert!(!strip.contains("working") && !strip.contains("panes"), "the strip carries only the label: {strip:?}");
+        assert!(rows.join("\n").contains("working · pi"), "the state word stays with the agent detail");
     }
 
     #[test]
@@ -2364,7 +2386,7 @@ mod tests {
     }
 
     #[test]
-    fn active_blocks_have_a_rust_edge_and_a_warm_wash_with_no_accent_rail() {
+    fn active_spaces_have_a_rust_edge_and_a_warm_wash_with_no_accent_rail() {
         let app = spaces_app();
         let z = zones(Rect::new(0, 0, 40, 24), true);
         let inner = panel_inner(z.panel.expect("the phone sheet"));
@@ -2372,10 +2394,9 @@ mod tests {
         let view = panel_view(&app, inner.width, false, inner.height);
         let texts = view.lines.iter().map(rendered).collect::<Vec<_>>();
         let alpha = texts.iter().position(|line| line.contains("alpha")).expect("the active space");
-        let one = texts.iter().position(|line| line.contains("one")).expect("the active tab");
         let edge = ratatui::style::Color::Rgb(0x5c, 0x28, 0x10);
         let wash = ratatui::style::Color::Rgb(0x2a, 0x16, 0x0c);
-        for at in [alpha, alpha + 1, one, one + 1] {
+        for at in [alpha, alpha + 1] {
             assert!(matches!(view.bands[at], Band::Item { selected: true, .. }), "line {at} is an active block");
             let y = (inner.y + at as u16) as usize;
             assert_eq!(bg[y][inner.x as usize], edge, "one rust-cell edge at line {at}");
@@ -2489,15 +2510,17 @@ mod tests {
         let texts = view.lines.iter().map(rendered).collect::<Vec<_>>();
         let at = |text: &str| texts.iter().position(|line| line.contains(text)).expect(text);
         let beta = at("beta");
-        let one = at("one");
         let agent = at("◐ pi");
         let y = |line: usize| inner.y + line as u16;
         for line in [beta, beta + 1] {
             assert_eq!(panel_space_at(&app, panel, inner.x + 2, y(line), false), Some("s2".to_string()));
         }
-        for line in [one, one + 1] {
-            assert_eq!(panel_row_at(&app, panel, inner.x + 2, y(line), false), Some(0));
-        }
+        let strip = zones(Rect::new(0, 0, 40, 24), true).tabs.expect("the strip");
+        let cell = tab_cells(&app, strip.width as usize)
+            .into_iter()
+            .find(|(_, label, _, _)| label.contains("one"))
+            .expect("the tab cell");
+        assert_eq!(tab_at(&app, strip, strip.x + cell.2 as u16, strip.y, false), Some(0));
         for line in [agent, agent + 1] {
             assert_eq!(panel_row_at(&app, panel, inner.x + 2, y(line), false), Some(0), "an agent targets its tab");
         }
@@ -2505,8 +2528,108 @@ mod tests {
         assert_eq!(panel_space_at(&app, panel, inner.x + 2, y(beta - 1), false), None);
         assert_eq!(panel_row_at(&app, panel, inner.x + 2, y(beta - 1), false), None);
         let first_cell = |line: &str| line.chars().position(|c| !c.is_whitespace());
-        assert_eq!(first_cell(&texts[beta]), first_cell(&texts[one]), "tab is not nested under a space");
-        assert_eq!(first_cell(&texts[agent]), first_cell(&texts[one]), "agent shares the same inset");
+        assert_eq!(first_cell(&texts[beta]), first_cell(&texts[agent]), "the agent shares the sidebar inset");
         assert!(!texts.iter().any(|line| line.contains("t1")), "no child terminal row");
+    }
+
+    // ---- The shared one-row tab strip ----
+
+    #[test]
+    fn a_tab_strip_exists_above_the_terminal_and_the_sheet() {
+        let wide = zones(Rect::new(0, 0, 100, 24), true);
+        let strip = wide.tabs.expect("a strip on desktop");
+        assert_eq!(strip.x, RAIL_WIDTH);
+        assert_eq!(strip.y, 0);
+        assert_eq!(strip.height, TAB_STRIP_ROWS);
+        assert!(strip.y + strip.height <= wide.terminal.y, "the strip sits above the terminal");
+
+        let phone = zones(Rect::new(0, 0, 40, 22), true);
+        let strip = phone.tabs.expect("a strip on a phone");
+        assert_eq!(strip.y, BAND_ROWS);
+        assert_eq!(strip.height, TAB_STRIP_ROWS);
+        assert_eq!(strip.width, 40);
+        assert!(phone.header.expect("the band").y + BAND_ROWS <= strip.y);
+        assert!(strip.y + strip.height <= phone.panel.expect("the sheet").y);
+
+        let closed = zones(Rect::new(0, 0, 40, 22), false);
+        assert!(closed.tabs.expect("a strip with the sheet closed").y + TAB_STRIP_ROWS <= closed.terminal.y);
+
+        let app = app(true);
+        assert!(screen(&app, 100, 24)[0].contains("pi 2"), "desktop strip: {:?}", &screen(&app, 100, 24)[..2]);
+        assert!(screen(&app, 40, 22)[BAND_ROWS as usize].contains("pi 2"), "phone strip");
+    }
+
+    #[test]
+    fn tab_at_maps_every_visible_strip_cell_to_its_index() {
+        let terminals: Vec<serde_json::Value> = (1..=10)
+            .map(|index| json!({
+                "address": format!("t{index}"),
+                "name": format!("t{index}"),
+                "status": { "state": "idle" },
+            }))
+            .collect();
+        let mut app = App::new("default", "local");
+        app.set_terminals(&json!({ "terminals": terminals, "hidden_finished": 0, "machines": [] }));
+        app.toggle_panel();
+        let area = zones(Rect::new(0, 0, 100, 24), true).tabs.expect("the strip");
+        let cells = tab_cells(&app, area.width as usize);
+        assert_eq!(cells.len(), 10, "all ten tabs fit in the strip: {cells:?}");
+        assert!(cells[0].1.starts_with("1 "), "first tab takes Ctrl+1: {}", cells[0].1);
+        assert!(cells[9].1.starts_with("0 "), "tenth tab takes Ctrl+0: {}", cells[9].1);
+        for (index, label, start, size) in cells {
+            let first = area.x + start as u16;
+            assert_eq!(tab_at(&app, area, first, area.y, true), Some(index), "{label}");
+            assert_eq!(tab_at(&app, area, first + size as u16 - 1, area.y, false), Some(index), "{label}");
+        }
+        assert_eq!(tab_at(&app, area, area.x + area.width - 1, area.y + 1, true), None, "the row below is not a tab");
+        assert_eq!(tab_at(&app, area, area.x, area.y + 1, true), None);
+    }
+
+    #[test]
+    fn the_active_tab_in_the_strip_has_a_wash_fill_and_a_rust_edge() {
+        let mut app = app(true);
+        app.cursor = 1;
+        let mut terminal = Terminal::new(TestBackend::new(40, 22)).expect("test terminal");
+        terminal.draw(|frame| render(&app, frame)).expect("draw");
+        let strip = zones(Rect::new(0, 0, 40, 22), true).tabs.expect("the strip");
+        let (_, label, start, size) = tab_cells(&app, strip.width as usize)
+            .into_iter()
+            .find(|(index, _, _, _)| *index == app.cursor)
+            .expect("the active tab is in the strip");
+        let buffer = terminal.backend().buffer();
+        let first = strip.x + start as u16;
+        assert_eq!(buffer[(first, strip.y)].bg, theme::RUST_LINE, "one rust edge on {label}");
+        for column in start + 1..start + size {
+            let cell = &buffer[(strip.x + column as u16, strip.y)];
+            assert_eq!(cell.bg, theme::WASH, "warm wash behind {label}");
+            assert!(cell.modifier.contains(Modifier::BOLD), "the active tab label is bold: {label}");
+        }
+    }
+
+    #[test]
+    fn tab_cells_keep_the_active_tab_visible_past_the_first_screen() {
+        let terminals: Vec<serde_json::Value> = (1..=12)
+            .map(|index| json!({
+                "address": format!("t{index}"),
+                "name": format!("t{index}"),
+                "status": { "state": "idle" },
+            }))
+            .collect();
+        let mut app = App::new("default", "local");
+        app.set_terminals(&json!({ "terminals": terminals, "hidden_finished": 0, "machines": [] }));
+        app.toggle_panel();
+        app.cursor = 11;
+        let width = 40usize;
+        let cells = tab_cells(&app, width);
+        let active = cells
+            .iter()
+            .find(|(index, _, _, _)| *index == app.cursor)
+            .expect("the active tab is inside the strip window");
+        assert!(active.2 + active.3 <= width, "the label fits: {active:?}");
+        assert!(cells[0].0 > 0, "the strip scrolled past the first screen: {cells:?}");
+        let strip = zones(Rect::new(0, 0, 40, 10), true).tabs.expect("the strip");
+        assert_eq!(tab_at(&app, strip, strip.x + active.2 as u16, strip.y, false), Some(11));
+        let row = &screen(&app, 40, 10)[BAND_ROWS as usize];
+        assert!(row.contains('‹') && row.contains(&active.1), "scrolled strip: {row:?}");
     }
 }

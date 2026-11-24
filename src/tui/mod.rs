@@ -686,6 +686,7 @@ fn resume_live(app: &mut App, attached: &mut Option<Session>) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone {
     Header,
+    Tabs,
     Panel,
     Terminal,
 }
@@ -693,6 +694,8 @@ enum Zone {
 fn zone_at(z: view::Zones, x: u16, y: u16) -> Option<Zone> {
     if view::Zones::contains(z.header, x, y) {
         Some(Zone::Header)
+    } else if view::Zones::contains(z.tabs, x, y) {
+        Some(Zone::Tabs)
     } else if view::Zones::contains(z.panel, x, y) {
         Some(Zone::Panel)
     } else if view::Zones::contains(Some(z.terminal), x, y) {
@@ -746,6 +749,11 @@ fn handle_pointer(
                         resume_live(app, attached);
                         app.panel = !app.panel;
                     }
+                    Some(Zone::Tabs) => {
+                        if let Some(index) = z.tabs.and_then(|tabs| view::tab_at(app, tabs, x, y, z.wide)) {
+                            select_tab_index(app, index);
+                        }
+                    }
                     Some(Zone::Panel) => {
                         if let Some(address) = z.panel.and_then(|p| view::panel_agent_at(app, p, x, y, z.wide)) {
                             app.activate_agent(&address);
@@ -775,6 +783,7 @@ fn handle_pointer(
         input::Pointer::ScrollUp | input::Pointer::ScrollDown => {
             let up = gesture == input::Pointer::ScrollUp;
             match zone {
+                Some(Zone::Tabs) => app.move_cursor(if up { -1 } else { 1 }),
                 Some(Zone::Panel) => move_panel_block(app, !up),
                 Some(Zone::Terminal) => {
                     // A program that tracks the mouse owns the wheel: forward the
@@ -800,6 +809,13 @@ fn handle_pointer(
             }
             let up = delta < 0;
             match zone {
+                Some(Zone::Tabs) => {
+                    let delta = i32::from(x) - i32::from(pointer_down.map_or(x, |(sx, _)| sx));
+                    if delta.abs() >= 2 {
+                        app.move_cursor(if delta < 0 { -1 } else { 1 });
+                        *pointer_down = Some((x, y));
+                    }
+                }
                 Some(Zone::Panel) => move_panel_block(app, !up),
                 Some(Zone::Terminal) => scroll_history(app, attached, up),
                 None | Some(Zone::Header) => {}
@@ -1050,7 +1066,9 @@ mod tests {
             let (cols, rows) = pane_size(&app, 40, 14);
             let zone = view::zones(ratatui::layout::Rect::new(0, 0, 40, 14), false);
             assert_eq!((cols, rows), (zone.terminal.width, zone.terminal.height), "panel={panel}");
-            assert_eq!(rows, 14 - view::BAND_ROWS, "the prompt must not be clipped");
+            let strip = zone.tabs.expect("a strip above the terminal");
+            assert_eq!(strip.y + strip.height, zone.terminal.y);
+            assert_eq!(rows, 14 - view::BAND_ROWS - view::TAB_STRIP_ROWS, "the prompt must not be clipped");
         }
     }
 }

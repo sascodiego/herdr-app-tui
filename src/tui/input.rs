@@ -55,21 +55,19 @@ pub fn pointer(kind: MouseEventKind) -> Option<Pointer> {
 /// Read one key press.
 pub fn action(key: KeyEvent) -> Action {
     match (key.code, key.modifiers) {
-        // crossterm maps byte 0x1c (Ctrl+\) to Char('4') + CONTROL.
         (KeyCode::Char('\\'), KeyModifiers::CONTROL)
-        | (KeyCode::Char('4'), KeyModifiers::CONTROL)
         | (KeyCode::Char('q'), KeyModifiers::CONTROL) => Action::Quit,
         (KeyCode::Char('o'), KeyModifiers::CONTROL) => Action::Prefix,
+        (KeyCode::Char(character), KeyModifiers::CONTROL) if character.is_ascii_digit() => {
+            let digit = character.to_digit(10).unwrap_or(1) as usize;
+            Action::SelectTab(if digit == 0 { 9 } else { digit - 1 })
+        }
         (KeyCode::Esc, _) => Action::ClosePanel,
         (KeyCode::Enter, _) => Action::Attach,
         (KeyCode::PageUp, _) => Action::ScrollUp,
         (KeyCode::PageDown, _) => Action::ScrollDown,
         (KeyCode::Up, KeyModifiers::ALT) => Action::AgentUp,
         (KeyCode::Down, KeyModifiers::ALT) => Action::AgentDown,
-        (KeyCode::Char(character), KeyModifiers::ALT) if character.is_ascii_digit() => {
-            let digit = character.to_digit(10).unwrap_or(1) as usize;
-            Action::SelectTab(if digit == 0 { 9 } else { digit - 1 })
-        }
         (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => Action::Up,
         (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => Action::Down,
         (KeyCode::Char('r'), KeyModifiers::NONE) => Action::Refresh,
@@ -103,9 +101,10 @@ mod tests {
 
     #[test]
     fn only_the_reserved_ctrl_keys_quit() {
-        for code in [KeyCode::Char('\\'), KeyCode::Char('4'), KeyCode::Char('q')] {
+        for code in [KeyCode::Char('\\'), KeyCode::Char('q')] {
             assert_eq!(action(KeyEvent::new(code, KeyModifiers::CONTROL)), Action::Quit, "{code:?}");
         }
+        assert_eq!(action(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::CONTROL)), Action::SelectTab(3));
         assert_eq!(action(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)), Action::Ignore);
         assert_eq!(action(key(KeyCode::Char('q'))), Action::Ignore);
     }
@@ -138,9 +137,10 @@ mod tests {
     }
 
     #[test]
-    fn alt_numbers_select_tabs_and_alt_arrows_walk_agents() {
-        assert_eq!(action(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT)), Action::SelectTab(2));
-        assert_eq!(action(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT)), Action::SelectTab(9));
+    fn ctrl_numbers_select_tabs_and_alt_arrows_walk_agents() {
+        assert_eq!(action(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::CONTROL)), Action::SelectTab(2));
+        assert_eq!(action(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL)), Action::SelectTab(9));
+        assert_eq!(action(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT)), Action::Ignore);
         assert_eq!(action(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT)), Action::AgentUp);
         assert_eq!(action(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT)), Action::AgentDown);
         assert_eq!(action(key(KeyCode::PageUp)), Action::ScrollUp);
