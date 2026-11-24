@@ -118,13 +118,15 @@ The cell is the unit.
   `accent-bright`, uppercase `text` title in bold, right-aligned count in `dim`,
   then a `─` rule in `line`) followed by its items. A panel with zero items
   renders its header and nothing else.
-- **Tab strip**: one row, shared by both layouts. On desktop it sits above the
-  terminal, to the right of the rail; on phone it sits between the three-row
-  band and the sheet or terminal. Each tab shows its `Ctrl+N` digit and name,
-  the active one on `wash` with a bold name and a one-cell `rust-line` edge.
-  The strip scrolls horizontally by swipe or wheel; `‹` and `›` mark clipped
-  tabs. A tab is shown once, in the strip, never repeated in the band or the
-  sidebar. Tapping a cell or pressing `Ctrl+1…9` / `Ctrl+0` selects that tab.
+- **Tab strip**: one-row section band, shared by both layouts. On desktop it
+  sits above the terminal, to the right of the rail; on phone it sits between
+  the three-row band and the sheet or terminal. The band paints a full-width
+  `elevated` surface with a `line` underline and a `TABS` label in `dim`, then
+  inset tab cells. Each tab shows its `Ctrl+N` digit and name; the active one
+  is on `wash` with a bold name, bright digit and a `rust-line` underline and
+  edge. The strip scrolls horizontally by swipe or wheel; `‹` and `›` mark
+  clipped tabs. A tab is shown once, in the strip, never repeated in the band
+  or the sidebar. Tapping a cell or pressing `Ctrl+1…9` / `Ctrl+0` selects it.
 - **Item block**: a space or agent owns two contiguous rows — a leading badge
   glyph plus the bold name on row one, the detail on row two at the same left
   edge. One blank row separates it from the next item. There is no box.
