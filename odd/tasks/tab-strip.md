@@ -30,6 +30,16 @@ rust edge.
 Sealed option: one-row section band, not a two-row header and not per-tab
 boxes.
 
+**S7** — Verbatim: "por que verde? no odemos imitar al herdr tui original en las tabs?"
+The green underline in the PNG was a capture-helper artifact: raw ANSI carries
+`58;2;92;40;16` (`#5c2810`). The strip should follow herdr-app's
+`builtin_tabs` (`herdr-app/src/window.rs:4776`): full band surface, padded tab
+cells, inactive `muted`, active `foreground` on `raised`, no rust edge, no
+underline and no `TABS` label.
+
+**S8** — Verbatim: "sellado con digito en dim"
+Keep the Ctrl+N digit visible in `dim` inside each tab cell.
+
 **S4** — Verbatim: "sellado"
 Sealed scope: desktop strip above the terminal, mobile strip below the band,
 sidebar reduced to agents and workspaces, Ctrl+N mapping, tests, docs,
@@ -45,6 +55,7 @@ captures and commits. Out of scope: search, panel-focus keys, the branch field
 | T3 | S1,S2 | parent | pending | done — remove the TABS panel and stop repeating the tab count |
 | T4 | S1,S2,S3 | parent | pending | done — captures, clippy, docs and commits |
 | T5 | S5,S6 | parent | pending | done — one-row tab section band |
+| T6 | S7,S8 | parent | pending | done — mirror herdr-app builtin_tabs with a dim digit |
 
 ## Log
 
@@ -55,6 +66,8 @@ captures and commits. Out of scope: search, panel-focus keys, the branch field
 **L3** — 2026-11-24 — User chose one shared strip in both modes, horizontally scrollable on mobile: "dejamos la misma estructura para todo".
 
 **L4** — 2026-11-24 — User changed the shortcut: "Vamos a cambiar el alt+n por ctrl+n". `Ctrl+4` currently quits, so the legacy `Char('4') + CONTROL` quit alias was dropped to free `Ctrl+4`; `Ctrl+\` and `Ctrl+q` remain.
+
+**L7** — 2026-11-24 — T6 done. GREEN: 265 lib + 2 bin tests pass, 1 ignored; clippy and build clean. The green seen in the previous PNG was a capture-helper artifact: raw ANSI carried underline colour `58;2;92;40;16` (`#5c2810`). The strip now follows `herdr-app/src/window.rs:4776`: full-width `panel` band, one-cell inset, padded cells, inactive name in `muted`, active name in `text` on `wash`, no rust edge, no underline, no `TABS` label. The `Ctrl+N` digit stays in `dim`. `tab_at` uses the same inset as the renderer. Desktop and phone PNGs were sent by Telegram with HTTP 200.
 
 **L6** — 2026-11-24 — T5 done. Critique of the captured strip found four defects: P0 no surface region, P0 a lone rust cell with no container, P1 no rule or separation from the desktop header, P1 no gutter on phone, and P2 `1 tab` reading as a count. GREEN: 265 lib + 2 bin tests pass, 1 ignored. The strip now paints a full-width `elevated` band with a `line` underline, a `TABS ` section label in `dim`, one-cell inset for the tab cells, and an active cell on `wash` with a bold name, bright digit and rust underline/edge. `tab_at` subtracts the label width so draw and hit-testing still agree. Test helpers `strip_cells`/`strip_x` keep the shared geometry in one place.
 
