@@ -75,8 +75,8 @@ pub const WIDE_AT: u16 = 60;
 pub const RAIL_WIDTH: u16 = 34;
 /// Rows in the horizontal tab strip, shared by both layouts.
 pub const TAB_STRIP_ROWS: u16 = 1;
-/// Section label painted at the strip's left inset.
-const TAB_LABEL: &str = "TABS ";
+/// Cells start one column inside the band, like herdr-app's builtin tabs.
+const TAB_INSET: usize = 1;
 /// Rows in the mobile information band.
 pub const BAND_ROWS: u16 = 3;
 /// Width of the fixed toggle block at the right of the band.
@@ -306,44 +306,42 @@ fn tab_cells(app: &App, width: usize) -> Vec<(usize, String, usize, usize)> {
 
 /// Draw the one-row tab strip. Both layouts share this renderer.
 fn draw_tab_strip(app: &App, area: Rect, frame: &mut Frame) {
-    frame.buffer_mut().set_style(area, Style::default().bg(theme::ELEVATED));
+    frame.buffer_mut().set_style(area, Style::default().bg(theme::PANEL));
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let label_cols = TAB_LABEL.chars().count();
-    let cells = tab_cells(app, area.width.saturating_sub(label_cols as u16) as usize);
+    let room = area.width.saturating_sub((2 * TAB_INSET) as u16) as usize;
+    let cells = tab_cells(app, room);
     if cells.is_empty() {
         return;
     }
-    let rule = Style::default().add_modifier(Modifier::UNDERLINED).underline_color(theme::LINE);
-    let dim = Style::default().fg(theme::DIM).patch(rule);
     let first = cells[0].0;
     let last = cells[cells.len() - 1].0 + 1;
-    let mut spans = vec![Span::styled(TAB_LABEL.to_string(), dim)];
-    let mut column = label_cols;
+    let plain = Style::default().bg(theme::PANEL);
+    let dim = Style::default().fg(theme::DIM).bg(theme::PANEL);
+    let mut spans = vec![Span::styled(" ".repeat(TAB_INSET), plain)];
+    let mut column = TAB_INSET;
     if first > 0 {
         spans.push(Span::styled("‹ ".to_string(), dim));
         column += 2;
     }
     for (index, label, start, size) in &cells {
-        while column < label_cols + *start {
-            spans.push(Span::styled(" ".to_string(), dim));
+        while column < TAB_INSET + *start {
+            spans.push(Span::styled(" ".to_string(), plain));
             column += 1;
         }
         let active = *index == app.cursor;
-        let style = if active {
-            Style::default()
-                .fg(theme::TEXT)
-                .bg(theme::WASH)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-                .underline_color(theme::RUST_LINE)
-        } else {
-            Style::default().fg(theme::MUTED).patch(rule)
-        };
-        spans.push(Span::styled(label.clone(), style));
+        let cell_bg = if active { theme::WASH } else { theme::PANEL };
+        let (digit, name) = label.split_once(' ').unwrap_or((label.as_str(), ""));
+        spans.push(Span::styled(digit.to_string(), Style::default().fg(theme::DIM).bg(cell_bg)));
+        spans.push(Span::styled(" ".to_string(), Style::default().bg(cell_bg)));
+        let name_style = Style::default()
+            .fg(if active { theme::TEXT } else { theme::MUTED })
+            .bg(cell_bg);
+        spans.push(Span::styled(name.to_string(), name_style));
         column += *size;
         if *index + 1 < app.rows().len() {
-            spans.push(Span::styled("  ".to_string(), dim));
+            spans.push(Span::styled("  ".to_string(), plain));
             column += 2;
         }
     }
@@ -352,15 +350,9 @@ fn draw_tab_strip(app: &App, area: Rect, frame: &mut Frame) {
         column += 2;
     }
     if column < area.width as usize {
-        spans.push(Span::styled(" ".repeat(area.width as usize - column), dim));
+        spans.push(Span::styled(" ".repeat(area.width as usize - column), plain));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
-    if let Some((_, _, start, _)) = cells.iter().find(|(index, _, _, _)| *index == app.cursor) {
-        let x = area.x + (label_cols + *start) as u16;
-        if x < area.x.saturating_add(area.width) {
-            frame.buffer_mut()[(x, area.y)].set_bg(theme::RUST_LINE);
-        }
-    }
 }
 
 /// Which tab is drawn at this strip coordinate.
@@ -368,13 +360,13 @@ pub fn tab_at(app: &App, area: Rect, x: u16, y: u16, _wide: bool) -> Option<usiz
     if y != area.y || x < area.x || x >= area.x.saturating_add(area.width) {
         return None;
     }
-    let label_cols = TAB_LABEL.chars().count();
     let column = (x - area.x) as usize;
-    if column < label_cols {
+    if column < TAB_INSET {
         return None;
     }
-    let column = column - label_cols;
-    tab_cells(app, area.width.saturating_sub(label_cols as u16) as usize)
+    let column = column - TAB_INSET;
+    let room = area.width.saturating_sub((2 * TAB_INSET) as u16) as usize;
+    tab_cells(app, room)
         .into_iter()
         .find(|(_, _, start, size)| column >= *start && column < start.saturating_add(*size))
         .map(|(index, _, _, _)| index)
@@ -1167,12 +1159,12 @@ mod tests {
 
     /// The panel's rows, paired with the tab index and space each line belongs to.
     fn strip_cells(app: &App, strip: Rect) -> Vec<(usize, String, usize, usize)> {
-        let label = TAB_LABEL.chars().count() as u16;
-        tab_cells(app, strip.width.saturating_sub(label) as usize)
+        let room = strip.width.saturating_sub((2 * TAB_INSET) as u16) as usize;
+        tab_cells(app, room)
     }
 
     fn strip_x(strip: Rect, start: usize) -> u16 {
-        strip.x + TAB_LABEL.chars().count() as u16 + start as u16
+        strip.x + TAB_INSET as u16 + start as u16
     }
 
     fn panel_content(app: &App, width: u16, wide: bool) -> (Vec<Line<'static>>, Vec<Option<usize>>, Vec<Option<String>>) {
@@ -1771,7 +1763,7 @@ mod tests {
         app.cursor = 5;
         let rows = screen(&app, 40, 12);
         let strip = &rows[BAND_ROWS as usize];
-        assert!(strip.contains(TAB_LABEL.trim_end()) && (strip.contains('‹') || strip.contains('›')), "the strip marks clipped tabs: {strip:?}");
+        assert!(strip.contains('‹') || strip.contains('›'), "the strip marks clipped tabs: {strip:?}");
         let joined = rows[BAND_ROWS as usize + TAB_STRIP_ROWS as usize..].join("\n");
         assert!(joined.contains("↑"), "should show ↑ indicator: {joined}");
         assert!(joined.contains("↓"), "should show ↓ indicator: {joined}");
@@ -2373,7 +2365,7 @@ mod tests {
         app.toggle_panel();
         let rows = screen(&app, 40, 24);
         let strip = rows[BAND_ROWS as usize].clone();
-        assert_eq!(strip.trim_end(), format!("{}1 claude", TAB_LABEL), "one label, no pane detail: {strip:?}");
+        assert_eq!(strip.trim(), "1 claude", "one label, no pane detail: {strip:?}");
         assert!(!strip.contains("working") && !strip.contains("panes"), "the strip carries only the label: {strip:?}");
         assert!(rows.join("\n").contains("working · pi"), "the state word stays with the agent detail");
     }
@@ -2615,7 +2607,7 @@ mod tests {
     }
 
     #[test]
-    fn the_active_tab_in_the_strip_has_a_wash_fill_and_a_rust_edge() {
+    fn the_active_tab_uses_a_raised_cell_with_a_dim_digit() {
         let mut app = app(true);
         app.cursor = 1;
         let mut terminal = Terminal::new(TestBackend::new(40, 22)).expect("test terminal");
@@ -2627,12 +2619,13 @@ mod tests {
             .expect("the active tab is in the strip");
         let buffer = terminal.backend().buffer();
         let first = strip_x(strip, start);
-        assert_eq!(buffer[(first, strip.y)].bg, theme::RUST_LINE, "one rust edge on {label}");
-        for column in start + 1..start + size {
-            let cell = &buffer[(strip_x(strip, column), strip.y)];
-            assert_eq!(cell.bg, theme::WASH, "warm wash behind {label}");
-            assert!(cell.modifier.contains(Modifier::BOLD), "the active tab label is bold: {label}");
+        assert_eq!(buffer[(first, strip.y)].fg, theme::DIM, "the digit stays dim: {label}");
+        for column in 0..size {
+            let cell = &buffer[(strip_x(strip, start + column), strip.y)];
+            assert_eq!(cell.bg, theme::WASH, "raised cell behind {label}");
         }
+        let name = &buffer[(strip_x(strip, start + 2), strip.y)];
+        assert!(!name.modifier.contains(Modifier::BOLD), "herdr's builtin tabs do not bold");
     }
 
     #[test]
@@ -2657,7 +2650,7 @@ mod tests {
         assert!(active.2 + active.3 <= width, "the label fits: {active:?}");
         assert!(cells[0].0 > 0, "the strip scrolled past the first screen: {cells:?}");
         let strip = zones(Rect::new(0, 0, 40, 10), true).tabs.expect("the strip");
-        assert_eq!(tab_at(&app, strip, strip.x + active.2 as u16, strip.y, false), Some(11));
+        assert_eq!(tab_at(&app, strip, strip_x(strip, active.2), strip.y, false), Some(11));
         let row = &screen(&app, 40, 10)[BAND_ROWS as usize];
         assert!(row.contains('‹') && row.contains(&active.1), "scrolled strip: {row:?}");
     }
