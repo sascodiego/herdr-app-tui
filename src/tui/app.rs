@@ -2,6 +2,7 @@
 
 use crate::mirror::Document;
 use crate::model::Model;
+use crate::stats::SystemStats;
 use serde_json::Value;
 
 use super::view::ScreenState;
@@ -120,6 +121,8 @@ pub struct App {
     pub pane: (u16, u16),
     /// Whether the next key is a workspace prefix command.
     pub prefix: bool,
+    /// Live host resource stats (memory and CPU), refreshed each tick.
+    pub stats: Option<SystemStats>,
 }
 
 impl App {
@@ -145,6 +148,7 @@ impl App {
             prompt: None,
             pane: (40, 11),
             prefix: false,
+            stats: None,
         }
     }
 
