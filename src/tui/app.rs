@@ -1,10 +1,13 @@
 //! The screen's state, with no terminal and no I/O: everything here is testable.
 
+use std::collections::HashMap;
+
 use crate::mirror::Document;
 use crate::model::Model;
 use crate::stats::SystemStats;
 use serde_json::Value;
 
+use super::git_worktree;
 use super::view::ScreenState;
 
 use super::glyph::State;
@@ -18,6 +21,9 @@ pub struct Terminal {
     pub address: String,
     pub name: String,
     pub state: State,
+    /// The folder the program works in now (worktrees included), from the
+    /// core's foreground polling. Updated whenever the core reports a new cwd.
+    pub cwd: String,
     /// The app name from OSC 7501, when reported.
     pub app: Option<String>,
     /// Whether the program reported a 7501 status word: herdr's agent signal.
@@ -34,6 +40,13 @@ impl Terminal {
         let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
         let address = text("address").or_else(|| text("id")).unwrap_or_else(|| "?".to_string());
         let name = text("name").unwrap_or_else(|| address.clone());
+        let cwd = value
+            .get("foreground")
+            .and_then(|fg| fg.get("cwd"))
+            .and_then(Value::as_str)
+            .or_else(|| value.get("cwd").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string();
         let report_word = value.get("status").and_then(|status| {
             status
                 .get("state")
@@ -51,6 +64,7 @@ impl Terminal {
             preview: Vec::new(),
             address,
             name,
+            cwd,
             app,
         }
     }
@@ -123,6 +137,9 @@ pub struct App {
     pub prefix: bool,
     /// Live host resource stats (memory and CPU), refreshed each tick.
     pub stats: Option<SystemStats>,
+    /// The last `cwd` seen per agent address, so we only re-resolve git when
+    /// an agent actually changes worktrees.
+    pub cached_cwd: HashMap<String, String>,
 }
 
 impl App {
@@ -149,6 +166,7 @@ impl App {
             pane: (40, 11),
             prefix: false,
             stats: None,
+            cached_cwd: HashMap::new(),
         }
     }
 
@@ -392,6 +410,31 @@ impl App {
         let agents = self.agents();
         let count = |state: State| agents.iter().filter(|agent| agent.state == state).count();
         (count(State::Working), count(State::NeedsYou) + count(State::Failed), count(State::Idle))
+    }
+
+    /// Resolve the git worktree root and branch for every agent whose `cwd`
+    /// changed since the last resolution, and write them into
+    /// `model.folder_info`. Agents that are not git repositories fall back to
+    /// their `cwd` with `branch: None`. Called once per refresh tick.
+    pub fn update_agent_worktrees(&mut self) {
+        let pending: Vec<(String, String)> = self
+            .agents()
+            .into_iter()
+            .filter_map(|agent| {
+                let address = agent.address.clone();
+                let current_cwd = agent.cwd.clone();
+                let changed = self
+                    .cached_cwd
+                    .get(&address)
+                    .is_none_or(|previous| previous != &current_cwd);
+                changed.then_some((address, current_cwd))
+            })
+            .collect();
+        for (address, current_cwd) in pending {
+            let info = git_worktree::resolve_worktree(&current_cwd);
+            self.model.folder_info.insert(address.clone(), info);
+            self.cached_cwd.insert(address, current_cwd);
+        }
     }
 
     fn clamp_cursor(&mut self) {

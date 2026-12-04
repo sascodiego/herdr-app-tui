@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod attach;
+pub mod git_worktree;
 pub mod glyph;
 pub mod input;
 pub mod theme;
@@ -333,6 +334,7 @@ fn remember_terminal(app: &mut App, address: &str, name: &str) {
     app.terminals.push(app::Terminal {
         address: address.to_string(),
         name: name.to_string(),
+        cwd: String::new(),
         state: crate::tui::glyph::State::Unknown,
         is_agent: false,
         parent: None,
@@ -779,7 +781,16 @@ fn handle_pointer(
                             }
                         }
                     }
-                    Some(Zone::Terminal) => resume_live(app, attached),
+                    Some(Zone::Terminal) => {
+                        // A program that tracks the mouse owns the tap: forward
+                        // the click instead of stealing it for herdr's UI.
+                        let forwarded = attached.as_mut().is_some_and(|session| {
+                            session.click(core, x.saturating_sub(z.terminal.x), y.saturating_sub(z.terminal.y))
+                        });
+                        if !forwarded {
+                            resume_live(app, attached);
+                        }
+                    }
                     None => {}
                 }
             }
@@ -905,6 +916,7 @@ fn describe_mismatch(mismatch: hc::Mismatch) -> anyhow::Error {
 fn refresh(core: &std::sync::Arc<hc::Core>, app: &mut App, preview: bool) -> anyhow::Result<()> {
     let list = core.call("terminal.list", json!({})).context("terminal.list")?;
     app.set_terminals(&list);
+    app.update_agent_worktrees();
 
     match core.call("doc.get", json!({ "name": "herdr-app" })) {
         Ok(document) => app.set_workspace(&document),
