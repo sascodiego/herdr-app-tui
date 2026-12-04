@@ -55,6 +55,18 @@ impl Session {
         true
     }
 
+    /// Forward one left click to the program when it tracks the mouse.
+    /// Returns false when there is no tracking, so the caller can keep the
+    /// tap for herdr's own UI (resume live, panel, …).
+    pub fn click(&mut self, core: &Arc<hc::Core>, col: u16, row: u16) -> bool {
+        let bytes = self.vt.click_bytes(col, row);
+        if bytes.is_empty() {
+            return false;
+        }
+        core.input(self.attached.channel, &bytes);
+        true
+    }
+
     /// Drain everything the core has sent. Returns true if anything arrived.
     pub fn drain(&mut self, core: &Arc<hc::Core>) -> anyhow::Result<bool> {
         let mut consumed = 0usize;

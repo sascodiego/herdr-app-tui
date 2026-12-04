@@ -1458,6 +1458,20 @@ impl Vt {
         format!("\x1b[<{button};{};{}M", col.saturating_add(1), row.saturating_add(1)).into_bytes()
     }
 
+    /// One left click for the program, encoded with its own mouse protocol.
+    /// Press then release, both as SGR reports. Empty when the program never
+    /// asked for mouse reports.
+    pub fn click_bytes(&mut self, col: u16, row: u16) -> Vec<u8> {
+        if !self.mouse_tracking() {
+            return Vec::new();
+        }
+        // Button 0 is left, uppercase M is press, lowercase m is release.
+        // Columns and rows are 1-based, matching wheel_bytes and SGR.
+        let mut bytes = format!("\x1b[<0;{};{}M", col.saturating_add(1), row.saturating_add(1)).into_bytes();
+        bytes.extend_from_slice(format!("\x1b[<0;{};{}m", col.saturating_add(1), row.saturating_add(1)).as_bytes());
+        bytes
+    }
+
     pub fn alt_screen(&self) -> bool {
         let mut screen: GhosttyTerminalScreen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
         unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &mut screen as *mut _ as *mut c_void) };
@@ -2408,6 +2422,16 @@ mod tests {
         let down = vt.wheel_bytes(false, 1, 1);
         assert!(up.starts_with(b"\x1b[<64;"), "wheel up: {up:?}");
         assert!(down.starts_with(b"\x1b[<65;"), "wheel down: {down:?}");
+    }
+
+    #[test]
+    fn click_bytes_follow_the_program_mouse_protocol() {
+        let mut vt = Vt::new(80, 24);
+        assert!(vt.click_bytes(1, 1).is_empty(), "no tracking, no click");
+        vt.write(b"\x1b[?1002h\x1b[?1006h");
+        assert!(vt.mouse_tracking(), "the program asked for mouse reports");
+        let click = vt.click_bytes(4, 7);
+        assert_eq!(click, b"\x1b[<0;5;8M\x1b[<0;5;8m", "click press then release: {click:?}");
     }
 
     #[test]
