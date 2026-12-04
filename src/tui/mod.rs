@@ -24,11 +24,12 @@ use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
 use crate::hc;
+use crate::model::addresses;
 use crate::stats::SystemStats;
 use app::{App, Prompt};
 use attach::Session;
 use input::Action;
-use workspace::{Command, Mutation};
+use workspace::{apply, kill_tree, Command, Mutation};
 
 /// The mouse modes Termux, tmux and mosh all agree on: press/release,
 /// button-drag and SGR coordinates. Deliberately no `?1003h` (any-motion,
@@ -923,6 +924,8 @@ fn refresh(core: &std::sync::Arc<hc::Core>, app: &mut App, preview: bool) -> any
         Err(error) => app.doc_error = Some(format!("cannot read the workspace document: {error:#}")),
     }
 
+    prune_orphan_tabs(core, app)?;
+
     if preview
         && let Some(address) = app.selected().and_then(|row| row.address.clone())
     {
@@ -938,6 +941,63 @@ fn refresh(core: &std::sync::Arc<hc::Core>, app: &mut App, preview: bool) -> any
     }
 
     app.connected = true;
+    Ok(())
+}
+
+/// Closes tabs whose terminal no longer exists in the core, and asks the
+/// core to release those resources. An orphan tab is a zombie: it shows in
+/// the panel but cannot be activated because its terminal is gone.
+fn prune_orphan_tabs(core: &std::sync::Arc<hc::Core>, app: &mut App) -> anyhow::Result<()> {
+    if !app.doc_available {
+        return Ok(());
+    }
+
+    let Some(version) = app.doc_version else {
+        return Ok(());
+    };
+
+    let live: std::collections::HashSet<&str> = app
+        .terminals
+        .iter()
+        .map(|terminal| terminal.address.as_str())
+        .collect();
+
+    let orphans: Vec<String> = app
+        .model
+        .spaces
+        .iter()
+        .flat_map(|space| space.tabs.iter())
+        .filter_map(|tab| {
+            let address = addresses(&tab.root).into_iter().next()?;
+            if !live.contains(address.as_str()) {
+                Some(tab.id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    for tab_id in &orphans {
+        let doomed: Vec<String> = app
+            .model
+            .tab(tab_id)
+            .map(|tab| addresses(&tab.root))
+            .unwrap_or_default();
+
+        let version = apply(core, &mut app.model, version, None, |model| {
+            Mutation::CloseTab { id: tab_id.clone() }.apply(model);
+        })?;
+        app.doc_version = Some(version);
+
+        if !doomed.is_empty() {
+            kill_tree(core, &doomed)?;
+        }
+    }
+
+    if !orphans.is_empty() {
+        app.rebuild_rows();
+    }
+
     Ok(())
 }
 
