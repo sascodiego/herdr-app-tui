@@ -23,6 +23,7 @@ use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
 use crate::hc;
+use crate::stats::SystemStats;
 use app::{App, Prompt};
 use attach::Session;
 use input::Action;
@@ -188,6 +189,10 @@ fn event_loop(
 
         let heartbeat = ticks.is_multiple_of(HEARTBEAT_FRAMES);
         ticks = ticks.saturating_add(1);
+        // Refresh host resource stats once per second (~60 frames at 16 ms).
+        if ticks.is_multiple_of(60) {
+            app.stats = Some(SystemStats::refresh());
+        }
         if docs_changed || terminals_changed || heartbeat {
             refresh(core, app, attached.is_none())?;
         }

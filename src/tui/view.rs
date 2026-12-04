@@ -305,54 +305,84 @@ fn tab_cells(app: &App, width: usize) -> Vec<(usize, String, usize, usize)> {
 }
 
 /// Draw the one-row tab strip. Both layouts share this renderer.
+/// Width of the memory/CPU chip at the right edge of the strip, or 0 when
+/// there are no stats to show.
+fn stats_chip_width(app: &App) -> u16 {
+    app.stats
+        .as_ref()
+        .map(|stats| stats.tab_label().chars().count() as u16 + 2)
+        .unwrap_or(0)
+}
+
 fn draw_tab_strip(app: &App, area: Rect, frame: &mut Frame) {
     frame.buffer_mut().set_style(area, Style::default().bg(theme::PANEL));
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let room = area.width.saturating_sub((2 * TAB_INSET) as u16) as usize;
+    let chip_width = stats_chip_width(app);
+    let tab_area_width = area.width.saturating_sub(chip_width);
+    let room = tab_area_width.saturating_sub((2 * TAB_INSET) as u16) as usize;
     let cells = tab_cells(app, room);
-    if cells.is_empty() {
+    if cells.is_empty() && chip_width == 0 {
         return;
     }
-    let first = cells[0].0;
-    let last = cells[cells.len() - 1].0 + 1;
     let plain = Style::default().bg(theme::PANEL);
     let dim = Style::default().fg(theme::DIM).bg(theme::PANEL);
     let mut spans = vec![Span::styled(" ".repeat(TAB_INSET), plain)];
     let mut column = TAB_INSET;
-    if first > 0 {
-        spans.push(Span::styled("‹ ".to_string(), dim));
-        column += 2;
-    }
-    for (index, label, start, size) in &cells {
-        while column < TAB_INSET + *start {
-            spans.push(Span::styled(" ".to_string(), plain));
-            column += 1;
+    if !cells.is_empty() {
+        let first = cells[0].0;
+        let last = cells[cells.len() - 1].0 + 1;
+        if first > 0 {
+            spans.push(Span::styled("‹ ".to_string(), dim));
+            column += 2;
         }
-        let active = *index == app.cursor;
-        let cell_bg = if active { theme::WASH } else { theme::PANEL };
-        let (digit, name) = label.split_once(' ').unwrap_or((label.as_str(), ""));
-        spans.push(Span::styled(digit.to_string(), Style::default().fg(theme::DIM).bg(cell_bg)));
-        spans.push(Span::styled(" ".to_string(), Style::default().bg(cell_bg)));
-        let name_style = Style::default()
-            .fg(if active { theme::TEXT } else { theme::MUTED })
-            .bg(cell_bg);
-        spans.push(Span::styled(name.to_string(), name_style));
-        column += *size;
-        if *index + 1 < app.rows().len() {
-            spans.push(Span::styled("  ".to_string(), plain));
+        for (index, label, start, size) in &cells {
+            while column < TAB_INSET + *start {
+                spans.push(Span::styled(" ".to_string(), plain));
+                column += 1;
+            }
+            let active = *index == app.cursor;
+            let cell_bg = if active { theme::WASH } else { theme::PANEL };
+            let (digit, name) = label.split_once(' ').unwrap_or((label.as_str(), ""));
+            spans.push(Span::styled(digit.to_string(), Style::default().fg(theme::DIM).bg(cell_bg)));
+            spans.push(Span::styled(" ".to_string(), Style::default().bg(cell_bg)));
+            let name_style = Style::default()
+                .fg(if active { theme::TEXT } else { theme::MUTED })
+                .bg(cell_bg);
+            spans.push(Span::styled(name.to_string(), name_style));
+            column += *size;
+            if *index + 1 < app.rows().len() {
+                spans.push(Span::styled("  ".to_string(), plain));
+                column += 2;
+            }
+        }
+        if last < app.rows().len() && column + 2 <= tab_area_width as usize {
+            spans.push(Span::styled(" ›".to_string(), dim));
             column += 2;
         }
     }
-    if last < app.rows().len() {
-        spans.push(Span::styled(" ›".to_string(), dim));
-        column += 2;
-    }
-    if column < area.width as usize {
-        spans.push(Span::styled(" ".repeat(area.width as usize - column), plain));
+    if column < tab_area_width as usize {
+        spans.push(Span::styled(" ".repeat(tab_area_width as usize - column), plain));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+
+    // The stats chip at the right edge of the same row: `m.m | cc.c%`.
+    if chip_width > 0 {
+        let chip_area = Rect::new(
+            area.x + tab_area_width,
+            area.y,
+            chip_width,
+            area.height,
+        );
+        let label = app.stats.as_ref().map(|s| s.tab_label()).unwrap_or_default();
+        let padded = format!(" {} ", label);
+        let chip = Paragraph::new(Span::styled(
+            padded,
+            Style::default().fg(theme::TEXT).bg(theme::WASH),
+        ));
+        frame.render_widget(chip, chip_area);
+    }
 }
 
 /// Which tab is drawn at this strip coordinate.
@@ -360,12 +390,18 @@ pub fn tab_at(app: &App, area: Rect, x: u16, y: u16, _wide: bool) -> Option<usiz
     if y != area.y || x < area.x || x >= area.x.saturating_add(area.width) {
         return None;
     }
+    let chip_width = stats_chip_width(app);
+    let tab_area_width = area.width.saturating_sub(chip_width);
+    // Clicks on the stats chip are not tab targets.
+    if x >= area.x.saturating_add(tab_area_width) {
+        return None;
+    }
     let column = (x - area.x) as usize;
     if column < TAB_INSET {
         return None;
     }
     let column = column - TAB_INSET;
-    let room = area.width.saturating_sub((2 * TAB_INSET) as u16) as usize;
+    let room = tab_area_width.saturating_sub((2 * TAB_INSET) as u16) as usize;
     tab_cells(app, room)
         .into_iter()
         .find(|(_, _, start, size)| column >= *start && column < start.saturating_add(*size))

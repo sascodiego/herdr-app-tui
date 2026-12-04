@@ -42,6 +42,7 @@ ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 crossterm = "0.29"
 clap = { version = "4", features = ["derive", "help", "usage", "error-context", "string"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
+sysinfo = "0.30"
 
 # Unix socket transport (interprocess is version 2.x)
 interprocess = "2.4.2"

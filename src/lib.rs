@@ -17,6 +17,7 @@ pub mod persist;
 pub mod settings;
 pub mod spawn;
 pub mod sprites;
+pub mod stats;
 pub mod vt;
 pub mod win32_keys;
 pub mod tui;
