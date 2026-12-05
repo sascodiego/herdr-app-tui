@@ -64,6 +64,8 @@ Original to this project:
 |--------|----------------|
 | `src/tui/theme.rs` | Colors, from `design/system.md`; no other module names a color |
 | `src/tui/glyph.rs` | The glyph family and the state vocabulary (glyph plus word, never color alone) |
+| `src/tui/agent_session.rs` | Resolves an agent's session facts by pid (own registry first, desktop feed second) and normalizes them; git fallback when absent |
+| `src/tui/session_registry.rs` | Writes/reads `~/.pi/agent/herdr/sessions/<id>.json` atomically, sweeps orphans, and reads the last explicit worktree from a session JSONL |
 | `src/tui/app.rs` | Screen state, pure and testable: rows, cursor, panel, counts |
 | `src/tui/view.rs` | The render: header row, panel, terminal area. Rail on the left when wide, sheet on the phone |
 | `src/tui/input.rs` | Keys to actions |
@@ -100,6 +102,21 @@ reformatting it would be an upstream divergence.
 `just install` depends on `just release` because it copies
 `target/release/herdr-app-tui` into `~/.local/bin/` — that is a path dependency,
 not a requirement that tests run with `--release`.
+
+## Session registration
+
+Full protocol, file format, commands and troubleshooting: [`docs/session-registration.md`](docs/session-registration.md).
+
+`herdr-app-tui --install-hook` syncs the generated Pi hook from
+`assets/herdr_tui_register.ts` into `~/.pi/agent/extensions/herdr-tui-register.ts`.
+It writes exactly one file: rerunning replaces the generated copy (updates),
+and a foreign file at that path is refused. The hook calls
+`herdr-app-tui --register --session-id ... --session-file ... --pid ... --cwd ...`
+on `session_start`, which writes `~/.pi/agent/herdr/sessions/<id>.json`
+(schema `herdr-tui.session/v1`) and sweeps dead publishers. The TUI matches
+pid to `foreground.pid`, opens the reported JSONL, and uses the last
+`gentle-pi.session-worktree/v1` entry with `evidence: "explicit"` as the worktree.
+If no registration exists, resolution falls back to `git_worktree`.
 
 ## What ships in the box
 

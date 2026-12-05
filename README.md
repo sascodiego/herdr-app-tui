@@ -142,6 +142,22 @@ Scripted round trip:
 herdr-app-tui --attach t7 --send 'hello'
 ```
 
+## Session registration
+
+To show the worktree an agent is actually in, a generated Pi hook reports each
+session's id, exact JSONL path and pid to this binary, which stores them in
+`~/.pi/agent/herdr/sessions/`. The TUI joins on the pid herdr-core reports and
+reads the last explicitly registered worktree from that JSONL:
+
+```bash
+herdr-app-tui --install-hook    # install or update the generated Pi hook (idempotent)
+herdr-app-tui --register --session-id ID --session-file PATH --pid PID --cwd DIR
+```
+
+Rerunning `--install-hook` replaces the generated file instead of adding a
+second one. See [`docs/session-registration.md`](docs/session-registration.md)
+for the protocol, the file format, how to read the data, and troubleshooting.
+
 ## Status
 
 Early. `PROJECT.md` holds the specification and the task list;
