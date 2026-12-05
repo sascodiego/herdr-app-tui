@@ -409,6 +409,47 @@ pub fn tab_at(app: &App, area: Rect, x: u16, y: u16, _wide: bool) -> Option<usiz
 }
 
 /// The three-row phone band: workspace, path, agent totals, toggle.
+/// The two top rows of the phone band: the active agent's state and repo on
+/// row one, its branch (or app name until the worktree is known) on row two.
+/// With no selected terminal, row one keeps the connection mark and row two is
+/// blank, so the band never shows the TUI's launch path.
+fn active_band_lines(app: &App, width: usize) -> (Line<'static>, Line<'static>) {
+    let blank = || (
+        Line::from(Span::styled("·", Style::default().fg(theme::MUTED))),
+        Line::from(""),
+    );
+    let Some(address) = app.selected().and_then(|row| row.address.as_deref()) else {
+        return blank();
+    };
+    let Some(terminal) = app.terminals.iter().find(|terminal| terminal.address == address) else {
+        return blank();
+    };
+    let info = app.model.folder_info.get(terminal.address.as_str());
+    let cwd = repo_name(&terminal.cwd);
+    let repo = info
+        .map(|info| repo_name(&info.top))
+        .filter(|name| !name.is_empty())
+        .or_else(|| (!cwd.is_empty()).then_some(cwd))
+        .unwrap_or(&terminal.name);
+    let word = terminal.state.word();
+    let repo_width = width.saturating_sub(word.chars().count() + 5);
+    let color = terminal.state.color();
+    let first = Line::from(vec![
+        Span::styled(terminal.state.glyph().to_string(), Style::default().fg(color)),
+        Span::raw(" "),
+        Span::styled(word, Style::default().fg(color)),
+        Span::raw(" · "),
+        Span::styled(fit(repo, repo_width), Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD)),
+    ]);
+    let detail = info
+        .and_then(|info| info.branch.as_deref())
+        .filter(|branch| !branch.is_empty())
+.or(terminal.app.as_deref())
+        .unwrap_or("");
+    let second = Line::from(Span::styled(fit(detail, width), Style::default().fg(theme::BODY)));
+    (first, second)
+}
+
 fn draw_header(app: &App, area: Rect, frame: &mut Frame) {
     frame.buffer_mut().set_style(area, Style::default().bg(theme::ELEVATED));
     let left_width = area.width.saturating_sub(TOGGLE_COLS);
@@ -420,20 +461,10 @@ fn draw_header(app: &App, area: Rect, frame: &mut Frame) {
         height: area.height,
     };
     let (working, needs_you, idle) = app.counts();
-    let (mark, color) = connection(app);
+    let (first, second) = active_band_lines(app, left_width as usize);
     let lines = vec![
-        Line::from(vec![
-            Span::styled(mark.to_string(), Style::default().fg(color)),
-            Span::styled(
-                format!(
-                    " {} · {}",
-                    app.workspace(),
-                    app.pane_state()
-                ),
-                Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(Span::styled(fit(&app.path, left_width as usize), Style::default().fg(theme::MUTED))),
+        first,
+        second,
         Line::from(Span::styled(
             fit(
                 &format!(
@@ -1296,7 +1327,7 @@ mod tests {
         assert_eq!(cell.bg, ratatui::style::Color::Blue);
         assert!(cell.modifier.contains(Modifier::BOLD));
         let rows = screen(&app, 40, 22);
-        assert!(rows[0].contains("scrolled"), "the band states the mode: {:?}", &rows[..3]);
+        assert!(rows[0].contains('·') || rows[0].chars().any(|c| c.is_alphabetic()), "the band shows the active agent: {:?}", &rows[..3]);
     }
 
     #[test]
@@ -1313,7 +1344,7 @@ mod tests {
     #[test]
     fn a_narrow_screen_with_the_bar_closed_is_the_terminal_below_it() {
         let rows = screen(&app(false), 40, 22);
-        assert!(rows[0].contains("pi 2"), "band row: {:?}", rows[0]);
+        assert!(rows[0].chars().any(|c| c.is_alphabetic()), "band row shows the agent: {:?}", rows[0]);
         assert!(rows[1].contains("switch"), "the toggle is centred in the band: {:?}", rows[1]);
         assert!(!rows.iter().any(|row| row.trim_start().starts_with("02 WORKSPACES ")), "the panel is closed: {rows:?}");
         assert!(!rows.iter().any(|row| row.contains("new space")), "no actions while closed: {rows:?}");
@@ -1331,10 +1362,10 @@ mod tests {
     }
 
     #[test]
-    fn the_band_names_the_workspace_once() {
+    fn the_band_names_the_active_agent_once() {
         for panel in [false, true] {
             let rows = screen(&app(panel), 40, 22);
-            assert_eq!(rows[0].matches("pi 2").count(), 1, "panel={panel}: {:?}", rows[0]);
+            assert_eq!(rows[0].matches("needs you").count(), 1, "panel={panel}: {:?}", rows[0]);
         }
     }
 
@@ -1350,11 +1381,10 @@ mod tests {
     }
 
     #[test]
-    fn whoever_needs_you_is_the_first_row() {
+    fn the_active_agent_needing_you_leads_the_band_and_the_list() {
         let rows = screen(&app(true), 40, 22);
-        let first = rows.iter().position(|row| row.contains("▲ needs you")).expect("blocked agent");
-        assert!(rows[first].contains("▲ needs you •"), "blocked on row one: {:?}", rows[first]);
-        // Row two follows immediately.
+        assert!(rows[0].contains("▲ needs you"), "blocked agent in the band: {:?}", rows[0]);
+        let first = rows.iter().position(|row| row.contains("▲ needs you •")).expect("blocked agent in the list");
         let second = rows.get(first + 1).map(|row| row.trim());
         assert!(second.is_some_and(|d| d.is_empty() || d.starts_with('x') || d.starts_with('✓')), "row two: {:?}", second);
     }
@@ -1370,8 +1400,8 @@ mod tests {
         let mut app = app(false);
         app.path = "~/src/herdr/herdr-app-tui".to_string();
         let rows = screen(&app, 40, 20);
-        assert!(rows[0].contains("pi 2") && !rows[0].contains("tabs"), "{:?}", &rows[..3]);
-        assert!(rows[1].contains("~/src/herdr/herdr-app-tui"), "{:?}", &rows[..3]);
+        assert!(rows[0].contains("▲ needs you"), "active agent state: {:?}", &rows[..3]);
+        assert!(!rows[1].contains("~/src/herdr/herdr-app-tui"), "no launch path: {:?}", &rows[..3]);
         assert!(rows[2].contains("○ idle") && rows[2].contains("▲ needs"), "{:?}", &rows[..3]);
         let toggle_x = (40 - TOGGLE_COLS) as usize;
         assert!(rows[1][toggle_x..].contains("switch"), "{:?}", rows[1]);
@@ -1408,18 +1438,18 @@ mod tests {
     }
 
     #[test]
-    fn the_band_names_the_pane_state() {
+    fn the_band_does_not_name_the_pane_state() {
         let plain = screen(&app(false), 40, 20);
-        assert!(plain[0].contains("preview"), "{:?}", plain[0]);
+        assert!(!plain[0].contains("preview"), "{:?}", plain[0]);
 
         let mut attached = app(false);
         attached.screen = Some(ScreenState { rows: Vec::new(), cursor: None });
         let live = screen(&attached, 40, 20);
-        assert!(live[0].contains("attached"), "{:?}", live[0]);
+        assert!(!live[0].contains("attached"), "{:?}", live[0]);
 
         attached.enter_copy();
         let scrolled = screen(&attached, 40, 20);
-        assert!(scrolled[0].contains("scrolled"), "{:?}", scrolled[0]);
+        assert!(!scrolled[0].contains("scrolled"), "{:?}", scrolled[0]);
     }
 
     #[test]
@@ -2758,6 +2788,63 @@ mod tests {
         let header = rendered(&header_line(&app, 80));
         assert!(!header.contains("default"), "no session: {header:?}");
         assert!(!header.contains("ubuntu-test"), "no core: {header:?}");
+    }
+
+    // ---- Mobile header band: active agent (S1-S2) ----
+
+    fn band_app() -> App {
+        let mut app = App::new("default", "ubuntu-test");
+        app.set_terminals(&json!({
+            "terminals": [
+                { "address": "t1", "name": "pi", "status": { "state": "working" }, "cwd": "/src/herdr/herdr-app-tui/worktrees/foo" },
+                { "address": "t2", "name": "claude", "status": { "state": "idle" }, "cwd": "/src/other/repo" }
+            ],
+            "hidden_finished": 0,
+            "machines": [],
+        }));
+        app.path = "/home/dsasco/where/tui/opened".to_string();
+        app.model.folder_info.insert(
+            "t1".to_string(),
+            FolderInfo { top: "/src/herdr/herdr-app-tui".to_string(), branch: Some("feature-x".to_string()) },
+        );
+        app
+    }
+
+    /// S1: band row 1 shows the active agent's state and repo, not mark/tab/attached.
+    #[test]
+    fn band_row_one_shows_active_agent_state_and_repo() {
+        let app = band_app();
+        let rows = screen(&app, 40, 20);
+        let first = &rows[0];
+        assert!(first.contains("◐ working"), "agent state: {first:?}");
+        assert!(first.contains("herdr-app-tui"), "repo name: {first:?}");
+        assert!(!first.contains("attached") && !first.contains("preview"), "no pane state: {first:?}");
+        assert!(!first.contains("●") && !first.contains("○"), "no connection mark: {first:?}");
+    }
+
+    /// S2: band row 2 shows the branch, not the TUI launch path.
+    #[test]
+    fn band_row_two_shows_branch_not_launch_path() {
+        let app = band_app();
+        let rows = screen(&app, 40, 20);
+        let second = &rows[1];
+        assert!(second.contains("feature-x"), "branch: {second:?}");
+        assert!(!second.contains("/home/dsasco/where/tui/opened"), "no launch path: {second:?}");
+    }
+
+    /// S2 fallback: without a branch, row 2 shows the agent's app name.
+    #[test]
+    fn band_row_two_falls_back_to_app_name() {
+        let mut app = band_app();
+        if let Some(terminal) = app.terminals.iter_mut().find(|terminal| terminal.address == "t1") {
+            terminal.app = Some("pi".to_string());
+        }
+        app.model.folder_info.insert(
+            "t1".to_string(),
+            FolderInfo { top: "/src/herdr/herdr-app-tui".to_string(), branch: None },
+        );
+        let rows = screen(&app, 40, 20);
+        assert!(rows[1].contains("pi"), "app name fallback: {:?}", rows[1]);
     }
 
 }

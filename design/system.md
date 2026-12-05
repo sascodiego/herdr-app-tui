@@ -104,9 +104,10 @@ The cell is the unit.
 
 ## Component rules
 
-- **Header band**: three rows on phone. Row 1 is workspace and pane state,
-  row 2 is the current path, row 3 is the aggregate agent total grouped by
-  state (`○ idle 1 · ◐ work 1 · ▲ needs 1`). A fixed 8ch toggle block on
+- **Header band**: three rows on phone. Row 1 is the active agent's state
+  and repo name, row 2 is its branch (or app name until the worktree is
+  known), row 3 is the aggregate agent total grouped by state
+  (`○ idle 1 · ◐ work 1 · ▲ needs 1`). A fixed 8ch toggle block on
   `elevated` spans all three rows and is always hard-right (`switch` collapsed,
   `x` open). The band's aggregate is a summary; the `01 AGENTS` panel below
   stays a navigable list.
