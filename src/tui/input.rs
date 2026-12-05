@@ -62,6 +62,10 @@ pub fn action(key: KeyEvent) -> Action {
             let digit = character.to_digit(10).unwrap_or(1) as usize;
             Action::SelectTab(if digit == 0 { 9 } else { digit - 1 })
         }
+        (KeyCode::Char(character), KeyModifiers::ALT) if character.is_ascii_digit() => {
+            let digit = character.to_digit(10).unwrap_or(1) as usize;
+            Action::SelectTab(if digit == 0 { 9 } else { digit - 1 })
+        }
         (KeyCode::Esc, _) => Action::ClosePanel,
         (KeyCode::Enter, _) => Action::Attach,
         (KeyCode::PageUp, _) => Action::ScrollUp,
@@ -140,10 +144,21 @@ mod tests {
     fn ctrl_numbers_select_tabs_and_alt_arrows_walk_agents() {
         assert_eq!(action(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::CONTROL)), Action::SelectTab(2));
         assert_eq!(action(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::CONTROL)), Action::SelectTab(9));
-        assert_eq!(action(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT)), Action::Ignore);
+        assert_eq!(action(KeyEvent::new(KeyCode::Char('3'), KeyModifiers::ALT)), Action::SelectTab(2));
         assert_eq!(action(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT)), Action::AgentUp);
         assert_eq!(action(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT)), Action::AgentDown);
         assert_eq!(action(key(KeyCode::PageUp)), Action::ScrollUp);
+    }
+
+    #[test]
+    fn alt_numbers_select_tabs() {
+        for (digit, expected) in [('1', 0), ('2', 1), ('3', 2), ('4', 3), ('5', 4), ('6', 5), ('7', 6), ('8', 7), ('9', 8), ('0', 9)] {
+            assert_eq!(
+                action(KeyEvent::new(KeyCode::Char(digit), KeyModifiers::ALT)),
+                Action::SelectTab(expected),
+                "Alt+{digit}"
+            );
+        }
     }
 
     #[test]
