@@ -1,14 +1,22 @@
 //! The screen's state, with no terminal and no I/O: everything here is testable.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use crate::mirror::Document;
 use crate::model::Model;
 use crate::stats::SystemStats;
 use serde_json::Value;
 
+use super::agent_session::{self, AgentSession, SessionSource};
 use super::git_worktree;
 use super::view::ScreenState;
+
+/// One agent's resolution input: address, cwd, foreground pid, reported app.
+type PendingWorktree = (String, String, Option<u32>, Option<String>);
+
+/// Picks the session source for a detected agent kind.
+type SelectSource<'a> = &'a mut dyn FnMut(Option<&str>) -> Option<Box<dyn SessionSource>>;
 
 use super::glyph::State;
 
@@ -24,6 +32,9 @@ pub struct Terminal {
     /// The folder the program works in now (worktrees included), from the
     /// core's foreground polling. Updated whenever the core reports a new cwd.
     pub cwd: String,
+    /// The process the core sees in the foreground, for matching a session
+    /// snapshot (`identity.pid`) to this terminal.
+    pub foreground_pid: Option<u32>,
     /// The app name from OSC 7501, when reported.
     pub app: Option<String>,
     /// Whether the program reported a 7501 status word: herdr's agent signal.
@@ -47,6 +58,11 @@ impl Terminal {
             .or_else(|| value.get("cwd").and_then(Value::as_str))
             .unwrap_or_default()
             .to_string();
+        let foreground_pid = value
+            .get("foreground")
+            .and_then(|foreground| foreground.get("pid"))
+            .and_then(Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok());
         let report_word = value.get("status").and_then(|status| {
             status
                 .get("state")
@@ -65,6 +81,7 @@ impl Terminal {
             address,
             name,
             cwd,
+            foreground_pid,
             app,
         }
     }
@@ -140,6 +157,8 @@ pub struct App {
     /// The last `cwd` seen per agent address, so we only re-resolve git when
     /// an agent actually changes worktrees.
     pub cached_cwd: HashMap<String, String>,
+    /// Normalized desktop-feed facts, when the agent publishes a snapshot.
+    pub agent_sessions: HashMap<String, AgentSession>,
 }
 
 impl App {
@@ -167,6 +186,7 @@ impl App {
             prefix: false,
             stats: None,
             cached_cwd: HashMap::new(),
+            agent_sessions: HashMap::new(),
         }
     }
 
@@ -412,28 +432,62 @@ impl App {
         (count(State::Working), count(State::NeedsYou) + count(State::Failed), count(State::Idle))
     }
 
-    /// Resolve the git worktree root and branch for every agent whose `cwd`
-    /// changed since the last resolution, and write them into
-    /// `model.folder_info`. Agents that are not git repositories fall back to
-    /// their `cwd` with `branch: None`. Called once per refresh tick.
+    /// Resolve the worktree root and branch for every agent and write them
+    /// into `model.folder_info`. A session that publishes a desktop snapshot
+    /// supplies them directly; otherwise the previous git resolution applies,
+    /// and only when its `cwd` changed. Called once per refresh tick.
     pub fn update_agent_worktrees(&mut self) {
-        let pending: Vec<(String, String)> = self
+        let pending: Vec<PendingWorktree> = self
             .agents()
             .into_iter()
-            .filter_map(|agent| {
-                let address = agent.address.clone();
-                let current_cwd = agent.cwd.clone();
-                let changed = self
-                    .cached_cwd
-                    .get(&address)
-                    .is_none_or(|previous| previous != &current_cwd);
-                changed.then_some((address, current_cwd))
+            .map(|agent| {
+                (
+                    agent.address.clone(),
+                    agent.cwd.clone(),
+                    agent.foreground_pid,
+                    agent.app.clone(),
+                )
             })
             .collect();
-        for (address, current_cwd) in pending {
-            let info = git_worktree::resolve_worktree(&current_cwd);
-            self.model.folder_info.insert(address.clone(), info);
-            self.cached_cwd.insert(address, current_cwd);
+        self.resolve_agent_worktrees(pending, &mut agent_session::source_for);
+    }
+
+    /// Same resolution, with the source injected for tests and custom hosts.
+    pub fn resolve_agent_worktrees(
+        &mut self,
+        pending: Vec<PendingWorktree>,
+        select: SelectSource<'_>,
+    ) {
+        for (address, current_cwd, pid, app) in pending {
+            let from_session = pid
+                .and_then(|pid| select(app.as_deref()).and_then(|source| source.find(pid)));
+            if let Some(mut session) = from_session {
+                // The session transcript is the source of truth for which
+                // worktree the agent registered last. Read only that answer.
+                if let Some(file) = session.session_file.as_deref()
+                    && let Some(root) = crate::tui::session_registry::last_explicit_worktree(Path::new(file))
+                {
+                    session.worktree = Some(root);
+                }
+                let info = crate::model::FolderInfo {
+                    top: session.worktree.clone().unwrap_or_else(|| current_cwd.clone()),
+                    branch: session.branch.clone(),
+                };
+                self.agent_sessions.insert(address.clone(), session);
+                self.model.folder_info.insert(address.clone(), info);
+                self.cached_cwd.insert(address, current_cwd);
+                continue;
+            }
+            self.agent_sessions.remove(&address);
+            let changed = self
+                .cached_cwd
+                .get(&address)
+                .is_none_or(|previous| previous != &current_cwd);
+            if changed {
+                let info = git_worktree::resolve_worktree(&current_cwd);
+                self.model.folder_info.insert(address.clone(), info);
+                self.cached_cwd.insert(address, current_cwd);
+            }
         }
     }
 
@@ -472,6 +526,103 @@ mod tests {
         }));
         assert_eq!((terminal.address.as_str(), terminal.name.as_str()), ("t7", "pi"));
         assert_eq!(terminal.state, State::Working);
+    }
+
+    #[test]
+    fn a_terminal_reads_the_foreground_pid_for_session_matching() {
+        let terminal = Terminal::from_value(&json!({
+            "address": "t7",
+            "status": { "state": "working", "app": "pi" },
+            "foreground": { "pid": 4242, "cwd": "/repo" }
+        }));
+        assert_eq!(terminal.foreground_pid, Some(4242));
+        assert_eq!(terminal.cwd, "/repo");
+    }
+
+    #[test]
+    fn a_terminal_without_a_foreground_pid_stays_tolerant() {
+        let terminal = Terminal::from_value(&json!({
+            "address": "t8", "status": { "state": "idle" }
+        }));
+        assert_eq!(terminal.foreground_pid, None);
+    }
+
+    #[test]
+    fn a_session_snapshot_supplies_the_worktree_and_branch() {
+        let mut app = app();
+        let pending = vec![(
+            "t1".to_string(),
+            "/home/u".to_string(),
+            Some(4242),
+            Some("pi".to_string()),
+        )];
+        let session = AgentSession {
+            session_id: "abc-123".into(),
+            worktree: Some("/worktrees/feat".into()),
+            branch: Some("feat/x".into()),
+            ..AgentSession::default()
+        };
+        app.resolve_agent_worktrees(pending, &mut |_| {
+            struct Static(AgentSession);
+            impl SessionSource for Static {
+                fn find(&self, pid: u32) -> Option<AgentSession> {
+                    (pid == 4242).then(|| self.0.clone())
+                }
+            }
+            Some(Box::new(Static(session.clone())))
+        });
+
+        let info = &app.model.folder_info["t1"];
+        assert_eq!(info.top, "/worktrees/feat");
+        assert_eq!(info.branch.as_deref(), Some("feat/x"));
+        assert_eq!(app.agent_sessions["t1"].session_id, "abc-123");
+    }
+
+    #[test]
+    fn the_last_explicit_worktree_in_the_transcript_wins() {
+        let mut app = app();
+        let root = std::env::temp_dir().join(format!("herdr-tui-app-worktree-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let transcript = root.join("session.jsonl");
+        let lines = [
+            serde_json::json!({"customType":"gentle-pi.session-worktree/v1","data":{"root":"/first","evidence":"explicit"}}),
+            serde_json::json!({"customType":"gentle-pi.session-worktree/v1","data":{"root":"/last","evidence":"explicit"}}),
+        ];
+        let body = lines.iter().map(|line| line.to_string()).collect::<Vec<_>>().join("\n");
+        std::fs::write(&transcript, body).unwrap_or_default();
+
+        let pending = vec![("t1".to_string(), "/home/u".to_string(), Some(4242), Some("pi".to_string()))];
+        let session = AgentSession {
+            session_id: "abc".into(),
+            session_file: Some(transcript.display().to_string()),
+            worktree: Some("/from-registry".into()),
+            ..AgentSession::default()
+        };
+        app.resolve_agent_worktrees(pending, &mut |_| {
+            struct Static(AgentSession);
+            impl SessionSource for Static {
+                fn find(&self, pid: u32) -> Option<AgentSession> {
+                    (pid == 4242).then(|| self.0.clone())
+                }
+            }
+            Some(Box::new(Static(session.clone())))
+        });
+
+        assert_eq!(app.model.folder_info["t1"].top, "/last");
+    }
+
+    #[test]
+    fn an_agent_without_a_snapshot_keeps_the_git_fallback() {
+        let mut app = app();
+        let cwd = std::env::current_dir()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|_| ".".into());
+        let pending = vec![("t2".to_string(), cwd.clone(), Some(9999), Some("claude".to_string()))];
+        app.resolve_agent_worktrees(pending, &mut |_| None);
+
+        let expected = git_worktree::resolve_worktree(&cwd);
+        assert_eq!(app.model.folder_info["t2"].top, expected.top);
+        assert!(!app.agent_sessions.contains_key("t2"));
     }
 
     #[test]

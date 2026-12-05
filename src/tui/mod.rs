@@ -4,11 +4,13 @@
 //! GPUI window with ratatui; the protocol, core discovery and model come from
 //! herdr-app unchanged (see `src/hc.rs` and friends).
 
+pub mod agent_session;
 pub mod app;
 pub mod attach;
 pub mod git_worktree;
 pub mod glyph;
 pub mod input;
+pub mod session_registry;
 pub mod theme;
 pub mod view;
 pub mod workspace;
@@ -336,6 +338,7 @@ fn remember_terminal(app: &mut App, address: &str, name: &str) {
         address: address.to_string(),
         name: name.to_string(),
         cwd: String::new(),
+        foreground_pid: None,
         state: crate::tui::glyph::State::Unknown,
         is_agent: false,
         parent: None,
