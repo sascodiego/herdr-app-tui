@@ -937,16 +937,11 @@ fn rendered(line: &Line<'_>) -> String {
 fn header_line(app: &App, width: u16) -> Line<'static> {
     let (mark, color) = connection(app);
     let copy = if app.copy { " copy" } else { "" };
-    let right = format!("{} {mark}{copy}", app.core);
-    let gap = (width as usize).saturating_sub(app.session.chars().count() + right.chars().count());
     Line::from(vec![
-        Span::styled(app.session.clone(), Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD)),
-        Span::raw(" ".repeat(gap)),
-        Span::styled(format!("{} ", app.core), Style::default().fg(theme::MUTED)),
         Span::styled(mark.to_string(), Style::default().fg(color)),
         Span::styled(copy.to_string(), Style::default().fg(theme::DIM)),
-    ])
-}
+        Span::raw(" ".repeat(width.saturating_sub(2) as usize)),
+    ])}
 
 /// A numbered title, a hairline rule in `LINE` and a right-aligned count.
 /// The rule belongs to the header, so a panel needs no divider row.
@@ -1020,6 +1015,11 @@ fn space_detail(app: &App, space: &crate::model::Space, width: u16) -> Line<'sta
     detail_line(&fit_path(&text, width as usize), 0, width)
 }
 
+/// The repo name: the last path segment of a git root or folder.
+fn repo_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 /// Tail-preserving path truncation, safe for multi-byte path components.
 fn fit_path(path: &str, width: usize) -> String {
     let chars: Vec<char> = path.chars().collect();
@@ -1053,7 +1053,7 @@ fn agent_line(app: &App, agent: &super::app::Terminal, width: u16, active: bool)
         .map(|info| info.top.as_str())
         .unwrap_or(&agent.cwd);
     let available = width as usize;
-    let path = fit_path(git_root, available.saturating_sub(agent.state.word().len() + 4));
+    let path = fit_path(repo_name(git_root), available.saturating_sub(agent.state.word().len() + 4));
     let word_style = Style::default().fg(agent.state.color());
     let word_style = if active { word_style.add_modifier(Modifier::BOLD) } else { word_style };
     let path_style = Style::default().fg(theme::TEXT);
@@ -1077,8 +1077,6 @@ fn agent_detail(app: &App, agent: &super::app::Terminal, width: u16, active: boo
     } else {
         "x".to_string()
     };
-    let available = width as usize;
-    let worktree = fit_path(&agent.cwd, available.saturating_sub(10));
     let branch = app
         .model
         .folder_info
@@ -1087,7 +1085,7 @@ fn agent_detail(app: &App, agent: &super::app::Terminal, width: u16, active: boo
         .filter(|b| !b.is_empty())
         .map(|b| format!(" ({b})"))
         .unwrap_or_default();
-    let text = format!("{signal} {worktree}{branch}");
+    let text = if signal.is_empty() { branch } else { format!("{signal} {branch}") };
     detail_line(&text, 0, width)
 }
 
@@ -1304,7 +1302,8 @@ mod tests {
     #[test]
     fn a_wide_screen_keeps_the_rail_on_the_left() {
         let rows = screen(&app(true), 100, 24);
-        assert!(rows[1].contains("default"), "{:?}", &rows[..3]);
+        assert!(!rows[1].contains("default") && !rows[1].contains("ubuntu-test"), "header no longer shows session/core: {:?}", &rows[..3]);
+        assert!(rows[1].contains('●') || rows[1].contains('○'), "header shows the connection mark: {:?}", &rows[..3]);
         let rail = rows.iter().map(|row| row.chars().take(RAIL_WIDTH as usize).collect::<String>()).collect::<Vec<_>>();
         assert!(rail.iter().any(|row| row.trim_start().starts_with("02 WORKSPACES ")), "rail panels start after the gutter: {rail:?}");
         // The rule sits where the rail ends; the terminal area is to its right.
@@ -1594,7 +1593,10 @@ mod tests {
 
     #[test]
     fn the_sidebar_footer_maps_taps_to_workspace_commands() {
-        let app = app(true);
+        // No agents here on purpose: the card is irrelevant to the footer tap
+        // mapping, and keeping the panel short guarantees the footer fits.
+        let mut app = App::new("default", "local");
+        app.toggle_panel();
         let panel = zones(Rect::new(0, 0, 40, 20), true).panel.expect("the phone sheet");
         let inner = panel_inner(panel);
         let rows = screen(&app, 40, 20);
@@ -2703,4 +2705,60 @@ mod tests {
         let row = &screen(&app, 40, 10)[BAND_ROWS as usize];
         assert!(row.contains('‹') && row.contains(&active.1), "scrolled strip: {row:?}");
     }
+
+    // ---- T1: agent row shrink ----
+
+    mod agent_row_shrink_tests {
+    use super::*;
+    use crate::tui::app::App;
+    use crate::model::FolderInfo;
+    use serde_json::json;
+
+    fn agent_app_with_folder(top: &str, branch: Option<&str>) -> App {
+        let mut app = App::new("default", "ubuntu-test");
+        app.set_terminals(&json!({
+            "terminals": [{ "address": "t1", "name": "pi", "status": { "state": "idle" }, "cwd": top }],
+            "hidden_finished": 0,
+            "machines": [],
+        }));
+        app.toggle_panel();
+        app.model.folder_info.insert(
+            "t1".to_string(),
+            FolderInfo { top: top.to_string(), branch: branch.map(|b| b.to_string()) },
+        );
+        app
+    }
+
+    // ---- New desired behavior (S1-S3) ----
+
+    /// S1: agent first row shows only the repo name, never the full path.
+    #[test]
+    fn agent_line_shows_only_repo_name() {
+        let app = agent_app_with_folder("/home/dsasco/src/herdr/herdr-app-tui", Some("feature-x"));
+        let agent = app.agents().first().copied().expect("agent");
+        let line = rendered(&agent_line(&app, agent, 80, false));
+        assert!(!line.contains("/home/dsasco/src/herdr/herdr-app-tui"), "no full path: {line:?}");
+        assert!(line.contains("herdr-app-tui"), "repo name present: {line:?}");
+    }
+
+    /// S2: agent second row shows only signal + branch, no worktree path.
+    #[test]
+    fn agent_detail_shows_only_branch() {
+        let app = agent_app_with_folder("/home/dsasco/src/herdr/herdr-app-tui/worktrees/foo", Some("feature-x"));
+        let agent = app.agents().first().copied().expect("agent");
+        let line = rendered(&agent_detail(&app, agent, 80, false));
+        assert!(!line.contains("/home/dsasco/src/herdr/herdr-app-tui/worktrees/foo"), "no worktree path: {line:?}");
+        assert!(line.contains("(feature-x)"), "branch present: {line:?}");
+    }
+
+    /// S3: header no longer shows session or core.
+    #[test]
+    fn header_no_longer_shows_session_or_core() {
+        let app = agent_app_with_folder("/home/dsasco/src/herdr/herdr-app-tui", None);
+        let header = rendered(&header_line(&app, 80));
+        assert!(!header.contains("default"), "no session: {header:?}");
+        assert!(!header.contains("ubuntu-test"), "no core: {header:?}");
+    }
+
+}
 }
